@@ -1,0 +1,9 @@
+faster-whisper==1.2.1
+# Faster Whisper 1.2.1 uses the metadata_errors argument removed in PyAV 19.
+av==18.1.1
+kokoro==0.9.4
+misaki==0.9.4
+# The Misaki spaCy pipeline still uses torch.jit.script.
+torch==2.15.0
+soundfile==0.14.0
+en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
