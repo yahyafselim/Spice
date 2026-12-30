@@ -13,7 +13,29 @@ enum Entry {
                 guard match.output.contains("hello.py:1:") else { throw SpiceError("Workspace search missed hello.py.") }
                 let first = try workspace.call("run_python", ["path": name])
                 guard first.ok && first.output == "Exit 0\nHello, world!\n" else { throw SpiceError(first.output) }
+                var context = RequestContext()
+                let file = ["path": name]
+                let snapshot = try workspace.call("read_file", file).output
+                let messages: [RequestContext.Message] = [
+                    ["role": "assistant", "tool_calls": [["id": "read"], ["id": "check"]]],
+                    ["role": "tool", "tool_call_id": "read", "content": snapshot],
+                    ["role": "tool", "tool_call_id": "check", "content": first.output]
+                ]
+                context.record(index: 1, name: "read_file", arguments: file, succeeded: true, edited: false)
+                context.record(index: 2, name: "run_python", arguments: file, succeeded: true, edited: false)
                 _ = try workspace.call("edit_file", ["path": name, "old": "Hello, world!", "new": "Hello, Spice!"])
+                let stale = context.plan(history: messages, workspace: workspace, exact: false)
+                let kept = context.compact(messages, dropping: Set(stale.removed.keys))
+                guard stale.immediate == [1], kept.count == 2, (kept.first?["tool_calls"] as? [[String: String]]) == [["id": "check"]] else {
+                    throw SpiceError("Stale read removal broke a parallel tool call.")
+                }
+                context.record(index: 3, name: "edit_file", arguments: file, succeeded: true, edited: true)
+                let updated = messages + [["role": "tool", "content": "Edited"]]
+                let edited = context.plan(history: updated, workspace: workspace, exact: false)
+                guard edited.removed.count == 2, edited.immediate.isEmpty,
+                      context.plan(history: updated, workspace: workspace, exact: true).removed[2] == nil else {
+                    throw SpiceError("Check expiry did not respect exact output requests.")
+                }
                 let second = try workspace.call("run_python", ["path": name])
                 guard second.ok && second.output == "Exit 0\nHello, Spice!\n" else { throw SpiceError(second.output) }
                 let original = try Data(contentsOf: workspace.root.appendingPathComponent(name))
@@ -157,9 +179,9 @@ enum Entry {
                                              reasoning: { if !$0.isEmpty { chunks += 1 } }, event: { _ in })
                     let result = try workspace.call("run_python", ["path": "preview-check/hello.py"])
                     guard chunks > 0, result.ok, result.output == "Exit 0\nHello, Spice!\n" else {
-                        throw SpiceError("Qwen reasoning or workspace validation failed.")
+                        throw SpiceError("Everyday model reasoning or workspace validation failed.")
                     }
-                    print("Qwen streamed \(chunks) reasoning chunks and its Python file passed.")
+                    print("Everyday model streamed \(chunks) reasoning chunks and its Python file passed.")
                 } catch {
                     FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
                     status = 1
@@ -197,26 +219,26 @@ enum Entry {
                     let first = try await agent.turn("What is 2 plus 3? Answer with the digit.", workspace: workspace,
                                                      weights: defaultWeights, event: { _ in })
                     guard first.contains("5"), agent.model.runningModel == defaultWeights else {
-                        throw SpiceError("Default 4B did not pass.")
+                        throw SpiceError("Default Everyday did not pass.")
                     }
-                    print("4B answered correctly."); fflush(stdout)
+                    print("Everyday answered correctly."); fflush(stdout)
                     var chunks = 0
                     let deep = try await agent.turn("What is 6 times 7? Answer with the number and one short sentence.",
-                                                    workspace: workspace, weights: defaultWeights, deep: true,
+                                                    workspace: workspace, weights: try ModelLibrary.deep.requireSelection(), deep: true,
                                                     reasoning: { _ in chunks += 1 }, event: { _ in })
-                    guard deep.contains("42"), agent.model.runningModel == museWeights, chunks > 0 else {
-                        throw SpiceError("Muse did not pass its answer or reasoning stream check.")
+                    guard deep.contains("42"), agent.model.runningModel == ModelLibrary.deep.selection, chunks > 0 else {
+                        throw SpiceError("Deep model did not pass its answer or reasoning stream check.")
                     }
-                    print("Muse answered correctly and streamed reasoning."); fflush(stdout)
+                    print("Deep model answered correctly and streamed reasoning."); fflush(stdout)
                     let last = try await agent.turn("What is 8 times 7? Answer with the number.", workspace: workspace,
                                                     weights: defaultWeights, event: { _ in })
                     guard last.contains("56"), agent.model.runningModel == defaultWeights else {
-                        throw SpiceError("Switching back to 4B failed.")
+                        throw SpiceError("Switching back to Everyday failed.")
                     }
-                    print("4B reloaded and answered correctly.")
+                    print("Everyday reloaded and answered correctly.")
                     let audio = try await Task.detached { try LocalVoice.speak("Hello from Spice Studio.", voice: "af_bella") }.value
                     guard audio.starts(with: Data("RIFF".utf8)), audio.count > 44 else { throw SpiceError("Invalid WAV.") }
-                    print("Kokoro rendered \(audio.count) WAV bytes with 4B selected.")
+                    print("Kokoro rendered \(audio.count) WAV bytes with Everyday selected.")
                     let path = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
                         .appendingPathComponent("Prescience")
                     let vault = Prescience(root: path)

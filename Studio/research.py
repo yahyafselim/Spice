@@ -32,7 +32,7 @@ REPOS = {
 MODEL_CARDS = {"/Qwen/Qwen3.5-4B"}
 SKIP = {"script", "style", "nav", "footer", "aside", "noscript", "form", "svg", "iframe", "template"}
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
-BLOCK = {"p", "pre", "li", "tr", "section", "div", "h1", "h2", "h3", "h4", "br"}
+BLOCK = {"p", "pre", "li", "tr", "section", "div", "h1", "h2", "h3", "h4", "h5", "h6", "br", "blockquote", "figcaption", "caption", "dt", "dd", "table", "article"}
 
 
 def allowed(raw):
@@ -91,17 +91,36 @@ class Page(HTMLParser):
         self.links = []
         self.link = None
 
+    def emit(self, text, main):
+        self.body.append(text)
+        if main:
+            self.primary.append(text)
+
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         parent_hidden = bool(self.stack and self.stack[-1][1])
-        hidden = parent_hidden or tag in SKIP or "hidden" in attrs or attrs.get("aria-hidden") == "true"
-        in_main = tag in {"main", "article"} or attrs.get("role") == "main" or bool(self.stack and self.stack[-1][2])
-        in_results = (attrs.get("id") == "urls" or "result" in (attrs.get("class") or "").split()
+        role = attrs.get("role")
+        classes = set((attrs.get("class") or "").lower().split())
+        noise = {"cookie-banner", "breadcrumb", "breadcrumbs", "social-share", "advertisement",
+                 "sidebar", "toc", "edit-page", "copy-button", "pagination"}
+        hidden = (parent_hidden or tag in SKIP or "hidden" in attrs or attrs.get("aria-hidden") == "true"
+                  or role in {"navigation", "banner", "contentinfo", "search", "dialog"}
+                  or bool(classes & noise)
+                  or re.search(r"(display:none|visibility:hidden)", re.sub(r"\s+", "", attrs.get("style") or "").lower()) is not None)
+        in_main = tag in {"main", "article"} or role == "main" or bool(self.stack and self.stack[-1][2])
+        in_results = (attrs.get("id") == "urls" or "result" in classes
                       or bool(self.stack and self.stack[-1][3]))
-        if not hidden and tag in BLOCK:
-            self.body.append("\n")
-            if in_main:
-                self.primary.append("\n")
+        if not hidden:
+            if tag in BLOCK:
+                self.emit("\n", in_main)
+            if tag in {"td", "th"}:
+                self.emit(" | ", in_main)
+            elif tag == "li":
+                self.emit("- ", in_main)
+            elif tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+                self.emit("#" * int(tag[1]) + " ", in_main)
+            elif tag == "pre":
+                self.emit("```\n", in_main)
         if tag not in VOID:
             self.stack.append((tag, hidden, in_main, in_results))
         if tag == "a" and not hidden and in_results and attrs.get("href"):
@@ -110,6 +129,9 @@ class Page(HTMLParser):
     def handle_endtag(self, tag):
         for index in range(len(self.stack) - 1, -1, -1):
             if self.stack[index][0] == tag:
+                _, hidden, main, _ = self.stack[index]
+                if not hidden and tag in BLOCK:
+                    self.emit("\n```\n" if tag == "pre" else "\n", main)
                 del self.stack[index:]
                 break
         if tag == "a" and self.link:
@@ -125,7 +147,7 @@ class Page(HTMLParser):
             return
         if tag == "title":
             self.title.append(data)
-        elif any(frame[0] == "body" for frame in self.stack):
+        elif in_main or any(frame[0] == "body" for frame in self.stack):
             self.body.append(data)
             if in_main:
                 self.primary.append(data)
@@ -134,8 +156,18 @@ class Page(HTMLParser):
 
     def text(self):
         primary = "".join(self.primary)
-        text = primary if len(primary.strip()) >= 180 else "".join(self.body)
-        return "\n".join(" ".join(line.split()) for line in text.splitlines() if line.strip())
+        text = primary if primary.strip() else "".join(self.body)
+        lines = []
+        code = False
+        for line in text.splitlines():
+            if line.strip() == "```":
+                code = not code
+                lines.append("```")
+            elif code:
+                lines.append(line.rstrip())
+            elif line.strip():
+                lines.append(" ".join(line.split()))
+        return "\n".join(lines).strip()
 
 
 def page_request(url, accept, contact="", local=False, data=None):
@@ -165,6 +197,7 @@ def page_request(url, accept, contact="", local=False, data=None):
             raise ValueError("HTML exceeded the page size limit.")
         parser = Page()
         parser.feed(body.decode(response.headers.get_content_charset() or "utf-8", errors="replace"))
+        parser.close()
         return response.geturl(), parser
 
 

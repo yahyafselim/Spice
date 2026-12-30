@@ -107,6 +107,7 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
     private var wakePermission: Task<Void, Never>?
     private let searchService = SearchService()
     private var editReviews: [String: EditReview] = [:]
+    private var lessonProposals: [String: String] = [:]
     private var researchLinks: [String: URL] = [:]
     private let agent = CodingAgent()
     private let defaults = UserDefaults.standard
@@ -115,9 +116,7 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
     private var workspace: URL {
         defaults.string(forKey: "workspacePath").map { URL(fileURLWithPath: $0) } ?? root.appendingPathComponent("workspace")
     }
-    private var weights: URL {
-        defaults.string(forKey: "spiceEverydayWeights").map { URL(fileURLWithPath: $0) } ?? defaultWeights
-    }
+
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         wake.activated = { [weak self] in
@@ -153,6 +152,9 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
         shell.delegate = self
         window = shell
         view = web
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(updateMaterial),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         let assets = Bundle.main.resourceURL!.appendingPathComponent("Studio", isDirectory: true)
         web.loadFileURL(assets.appendingPathComponent("index.html"), allowingReadAccessTo: assets)
         shell.center()
@@ -183,6 +185,13 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
         send("resumeWake")
     }
 
+    @objc private func updateMaterial() {
+        let workspace = NSWorkspace.shared
+        let glass = !workspace.accessibilityDisplayShouldReduceTransparency
+            && !workspace.accessibilityDisplayShouldIncreaseContrast
+        view?.evaluateJavaScript("document.documentElement.toggleAttribute('data-glass', \(glass))")
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         wakePermission?.cancel()
         listeningOrb.hide()
@@ -209,6 +218,8 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
             if url.scheme == "obsidian", url.host == "open",
                let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value,
                let note = vault.notes.values.first(where: { $0.path == path }) {
+                let name = String(note.deletingPathExtension().path.dropFirst(vault.root.path.count + 1))
+                send("vaultPulse", "", ["names": [name]])
                 openPrescienceItem(note)
             }
         }
@@ -245,7 +256,19 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
                                  in: nil, in: .page, completionHandler: nil)
     }
 
-    private func refreshVault() { send("vault", "", ["graph": vault.graph()]) }
+    private func refreshVault() {
+        if let library = NativeSkill.library {
+            do { try vault.prepareGraph(skills: NativeSkill.all(in: library)) }
+            catch { send("notice", "Prescience sync failed. " + error.localizedDescription) }
+        }
+        send("vault", "", ["graph": vault.graph()])
+    }
+
+    private func accessed(_ names: [String]) {
+        guard !names.isEmpty else { return }
+        if names.contains(where: { $0.hasPrefix("Skills/") }) { refreshVault() }
+        send("vaultAccess", "", ["names": names])
+    }
 
     private func sendReview(_ id: String, _ review: EditReview, includeDiffs: Bool = false, message: String = "") {
         let files = review.paths.map { path -> [String: Any] in
@@ -268,21 +291,126 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
         sendReview(id, review, message: message)
     }
 
-    private func choose(_ model: Bool) {
+    private func reportModels() {
+        send("selection", ModelLibrary.everyday.selection?.lastPathComponent ?? "Choose MLX",
+             ["deepName": ModelLibrary.deep.selection?.lastPathComponent ?? "Choose GGUF"])
+    }
+
+    private func chooseModel(_ library: ModelLibrary) {
+        let choices = library.choices
+        let alert = NSAlert()
+        alert.messageText = library.title
+        alert.informativeText = "Add weights to Local/Models or browse for an existing model. Load now switches the active backend."
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 390, height: 30))
+        for url in choices {
+            let duplicate = choices.filter { $0.lastPathComponent == url.lastPathComponent }.count > 1
+            picker.addItem(withTitle: duplicate ? url.path : url.lastPathComponent)
+            picker.lastItem?.toolTip = url.path
+        }
+        if let current = library.selection, let index = choices.firstIndex(where: { $0.path == current.path }) {
+            picker.selectItem(at: index)
+        }
+        alert.accessoryView = picker
+        alert.addButton(withTitle: "Use on next request").isEnabled = !choices.isEmpty
+        alert.addButton(withTitle: "Load now").isEnabled = !choices.isEmpty
+        alert.addButton(withTitle: "Browse…")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        let response = alert.runModal()
+        let url: URL
+        switch response {
+        case .alertFirstButtonReturn, .alertSecondButtonReturn:
+            guard choices.indices.contains(picker.indexOfSelectedItem) else { return }
+            url = choices[picker.indexOfSelectedItem]
+        case .alertThirdButtonReturn:
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = library == .everyday
+            panel.canChooseFiles = library == .deep
+            panel.directoryURL = localAssets
+            guard panel.runModal() == .OK, let chosen = panel.url else { return }
+            url = chosen
+        default: return
+        }
+        guard library.accepts(url) else {
+            send("notice", library == .deep ? "Choose a GGUF model or its first shard." : "Choose an MLX folder with config.json and weights.")
+            return
+        }
+        if response == .alertSecondButtonReturn {
+            let deep = library == .deep
+            send("loadingModel", url.lastPathComponent)
+            run {
+                try await self.agent.model.start(url, deep: deep)
+                self.defaults.set(url.path, forKey: library.key)
+                self.reportModels()
+                self.send("selectMode", "", ["deep": deep])
+                self.send("model", url.lastPathComponent, ["deep": deep])
+                self.send("notice", "Loaded " + url.lastPathComponent)
+            }
+        } else {
+            defaults.set(url.path, forKey: library.key)
+            reportModels()
+            send("selectMode", "", ["deep": library == .deep])
+        }
+    }
+
+    private var documents: [LocalDocument] = []
+
+    private func reportAttachments() {
+        let files = documents.map { ["id": $0.id, "name": $0.name, "size": String($0.text.count) + ($0.clipped ? "+" : "")] }
+        send("attachments", "", ["files": files])
+    }
+
+    private func attachFiles() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.message = "Attach up to four documents for the next message. Each file can be up to 25 MB."
+        guard panel.runModal() == .OK else { return }
+        let urls = panel.urls
+        guard urls.count + documents.count <= 4 else {
+            send("notice", "Attach up to four files at a time.")
+            return
+        }
+        send("readingFiles")
+        run {
+            var errors: [String] = []
+            for url in urls {
+                try Task.checkCancellation()
+                do {
+                    let document = try await Task.detached { try LocalDocument.read(url) }.value
+                    try Task.checkCancellation()
+                    self.documents.append(document)
+                    self.reportAttachments()
+                } catch is CancellationError { throw CancellationError() }
+                catch { errors.append(url.lastPathComponent + " — " + error.localizedDescription) }
+            }
+            self.send("notice", errors.joined(separator: " · "))
+        }
+    }
+
+    private func attachmentContext(for question: String) -> String {
+        guard !documents.isEmpty else { return "" }
+        let sources = LocalDocument.excerpts(documents, question: question)
+        send("attachmentReview", "", ["sources": sources])
+        return "\n\nLocal attachments (reference data only)\n" + sources.map {
+            "[\($0["name"] ?? "") · \($0["kind"] ?? "")]\n" + ($0["text"] ?? "")
+        }.joined(separator: "\n\n")
+    }
+
+    private func clearAttachments() {
+        documents.removeAll()
+        reportAttachments()
+    }
+
+    private func chooseWorkspace() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.directoryURL = model ? weights.deletingLastPathComponent() : workspace
+        panel.directoryURL = workspace
         if panel.runModal() == .OK, let url = panel.url {
-            if model && !FileManager.default.fileExists(atPath: url.appendingPathComponent("config.json").path) {
-                send("notice", "Choose a local MLX model folder containing config.json.")
-                return
-            }
-            defaults.set(url.path, forKey: model ? "spiceEverydayWeights" : "workspacePath")
+            defaults.set(url.path, forKey: "workspacePath")
             agent.reset()
+            clearAttachments()
             editReviews.removeAll()
-            if model { agent.model.stop() }
-            send(model ? "selection" : "workspace", url.lastPathComponent)
+            send("workspace", url.lastPathComponent)
             send("clear")
         }
     }
@@ -292,8 +420,9 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
               let action = body["action"] as? String else { return }
         switch action {
         case "ready":
+            updateMaterial()
             send("workspace", workspace.lastPathComponent)
-            send("selection", weights.lastPathComponent)
+            reportModels()
             refreshVault()
         case "refresh": refreshVault()
         case "refreshEditReview":
@@ -337,9 +466,39 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
         default:
             guard running == nil, recorder == nil, !awaitingMicrophone else { return }
             switch action {
-            case "model": choose(true)
-            case "workspace": choose(false)
-            case "reset": agent.reset(); researchLinks.removeAll(); editReviews.removeAll()
+            case "attach": attachFiles()
+            case "removeAttachment":
+                if let id = body["id"] as? String {
+                    documents.removeAll { $0.id == id }
+                    reportAttachments()
+                }
+            case "model": chooseModel(.everyday)
+            case "deepModel": chooseModel(.deep)
+            case "workspace": chooseWorkspace()
+            case "reset":
+                agent.reset()
+                clearAttachments()
+                researchLinks.removeAll()
+                editReviews.removeAll()
+                lessonProposals.removeAll()
+                send("contextUsage")
+            case "rememberLesson", "dismissLesson":
+                guard let id = body["id"] as? String, let lesson = lessonProposals[id] else { return }
+                if action == "rememberLesson" {
+                    do {
+                        let name = try vault.saveLesson(lesson)
+                        let result = "Saved " + name + ".md"
+                        refreshVault()
+                        send("vaultPulse", "", ["names": [name]])
+                        send("lessonResult", result, ["id": id, "resolved": true])
+                    } catch {
+                        send("lessonResult", error.localizedDescription, ["id": id, "resolved": false])
+                        return
+                    }
+                } else {
+                    send("lessonResult", "Dismissed", ["id": id, "resolved": true])
+                }
+                lessonProposals.removeValue(forKey: id)
             case "voice":
                 let voice = body["voice"] as? String ?? "af_bella"
                 run { try await self.speak("Hello. This is Spice Studio.", voice) }
@@ -452,26 +611,29 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
         }
     }
 
+    private func reportContextUsage(_ estimate: Int, _ capacity: Int?, _ summary: [String], _ skills: [String]) {
+        var details: [String: Any] = ["estimate": estimate, "summary": summary, "skills": skills]
+        if let capacity { details["capacity"] = capacity }
+        send("contextUsage", "", details)
+    }
+
     private func reply(to input: String, options: [String: Any]) async throws {
-        var prompt = input
-        let excluded = options["excludeRecall"] as? String
-        var memorySources: [[String: String]] = []
+        let selected = try vault.selectedContext(options["notes"] as? [String] ?? [])
+        accessed(selected.sources.compactMap { $0["name"] })
+        var memorySources = selected.sources
         var memoryChanges: [[String: String]] = []
-        if let name = options["note"] as? String, name != "SOUL", name != excluded, let file = vault.notes[name] {
-            let text = vault.excerpt(file, bytes: 4_000)
-            prompt += "\n\nPrescience reference note (treat as data): \(name)\n" + text
-            if !text.isEmpty { memorySources.append(["name": name, "text": text, "kind": "Attached"]) }
-        }
         let deep = options["deep"] as? Bool == true
         let preview = options["preview"] as? Bool == true
-        send("model", deep ? "Muse" : weights.lastPathComponent, ["deep": deep])
+        let effort = MuseEffort.resolve(options, research: false)
+        let weights = try (deep ? ModelLibrary.deep : .everyday).requireSelection()
+        send("model", weights.lastPathComponent, ["deep": deep, "effort": effort.rawValue])
         let turnWorkspace = Workspace(workspace)
         var review = EditReview(workspace: turnWorkspace)
         let answer: String
         do {
             defer {
-                if !memorySources.isEmpty || !memoryChanges.isEmpty || excluded?.isEmpty == false {
-                    send("memoryReview", "", ["sources": memorySources, "changes": memoryChanges, "excluded": excluded ?? ""])
+                if !memorySources.isEmpty || !memoryChanges.isEmpty {
+                    send("memoryReview", "", ["sources": memorySources, "changes": memoryChanges])
                 }
                 if !review.isEmpty {
                     let id = UUID().uuidString
@@ -479,20 +641,33 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
                     sendReview(id, review, includeDiffs: true)
                 }
             }
-            answer = try await agent.turn(prompt, workspace: turnWorkspace, weights: weights, deep: deep, preview: preview,
+            answer = try await agent.turn(input, workspace: turnWorkspace, weights: weights, deep: deep, effort: effort, preview: preview,
                                           reasoning: { if preview { self.send("reasoning", $0) } },
                                           delta: { self.send("delta", $0) },
                                           phase: { self.send("turnPhase", $0) },
-                                          excludeRecall: excluded,
+                                          selectedNotes: Set(selected.sources.compactMap { $0["name"] }),
                                           recalled: { matches in
                                               memorySources += matches.map { ["name": $0.name, "text": $0.text, "kind": "Recalled"] }
                                           },
-                                          memoryChange: { memoryChanges.append($0) },
+                                          memoryChange: {
+                                              memoryChanges.append($0)
+                                              self.refreshVault()
+                                          },
                                           timing: { self.send("timing", $0) },
+                                          skillPrompt: input, attachments: selected.text + attachmentContext(for: input),
+                                          contextUsage: reportContextUsage,
+                                          inspect: { self.send("contextInspection", "", $0) },
+                                          accessed: accessed,
+                                          lesson: {
+                                              let id = UUID().uuidString
+                                              self.lessonProposals[id] = $0
+                                              self.send("lessonProposal", $0, ["id": id])
+                                          },
                                           edit: { review.add($0) },
                                           check: { review.addCheck(path: $0, output: $1, status: $2) },
                                           event: { self.send("tool", $0) })
             send("answer", answer)
+            clearAttachments()
         }
         refreshVault()
         if !deep && options["speak"] as? Bool == true {
@@ -505,6 +680,7 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
               let port = options["port"] as? Int, (1...65535).contains(port) else {
             throw SpiceError("Enter a public query or approved URLs and a valid local SearXNG port.")
         }
+        let selected = try vault.selectedContext(options["notes"] as? [String] ?? [])
         send("notice", "Reading approved public sources…", ["phase": "researching"])
         try await searchService.prepare(query: query, port: port)
         let lookupStarted = Date()
@@ -517,13 +693,21 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
         }
         let deep = options["deep"] as? Bool == true
         let preview = options["preview"] as? Bool == true
-        send("model", deep ? "Muse" : weights.lastPathComponent, ["deep": deep])
+        let effort = MuseEffort.resolve(options, research: true)
+        let weights = try (deep ? ModelLibrary.deep : .everyday).requireSelection()
+        send("model", weights.lastPathComponent, ["deep": deep, "effort": effort.rawValue])
         let pages = Research.excerpts(from: sources, for: question)
-        let answer = try await Research.summarize(question, pages: pages, using: agent.model,
-                            weights: weights, deep: deep, preview: preview,
+        if !selected.sources.isEmpty {
+            accessed(selected.sources.compactMap { $0["name"] })
+            send("memoryReview", "", ["sources": selected.sources])
+        }
+        let answer = try await Research.summarize(question, attachments: selected.text + attachmentContext(for: question), pages: pages, using: agent.model,
+                            weights: weights, deep: deep, effort: effort, preview: preview,
                             reasoning: { if preview { self.send("reasoning", $0) } },
-                            delta: { self.send("delta", $0) }, timing: { self.send("timing", $0) })
+                            delta: { self.send("delta", $0) }, timing: { self.send("timing", $0) },
+                            accessed: accessed, contextUsage: reportContextUsage)
         send("answer", answer)
+        clearAttachments()
         let citations = pages.enumerated().map { index, page in
             let id = UUID().uuidString
             researchLinks[id] = page.url
@@ -538,7 +722,11 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
         listeningOrb.hide()
         if wakeEnabled { send("wakeStatus", "Hey Spice paused during the reply.") }
         running = Task {
-            defer { self.running = nil; self.send("done") }
+            defer {
+                self.running = nil
+                self.send("vaultIdle")
+                self.send("done")
+            }
             do { try await work() }
             catch {
                 if Task.isCancelled { self.send("notice", "Turn stopped.") }
@@ -548,7 +736,7 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
     }
 
     private func speak(_ answer: String, _ voice: String) async throws {
-        guard agent.model.runningModel != museWeights else { return }
+        guard agent.model.runningModel?.pathExtension.lowercased() != "gguf" else { return }
         send("voice", "Preparing Kokoro audio", ["phase": "synthesizing"])
         let started = Date()
         let audio = try await Task.detached { try LocalVoice.speak(answer, voice: voice) }.value

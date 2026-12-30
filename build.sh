@@ -14,9 +14,11 @@ fi
 app="$root/build/Spice.app"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources/Studio" "$root/build/module-cache"
+mkdir -p "$contents/Resources/Skills"
+rsync --recursive --delete "$root/Skills/" "$contents/Resources/Skills/"
 cp "$root/Info.plist" "$contents/"
 cp "$root"/Studio/{index.html,studio.css,studio.js} "$contents/Resources/Studio/"
-cp "$root"/Studio/{voice.py,spoken_reply.py,research.py,search_service.py,Spice.icns} "$contents/Resources/"
+cp "$root"/Studio/{document.py,voice.py,spoken_reply.py,research.py,search_service.py,Spice.icns} "$contents/Resources/"
 xcrun swiftc -O -parse-as-library -target arm64-apple-macos14.0 \
     -module-cache-path "$root/build/module-cache" \
     "$root"/Sources/*.swift -o "$contents/MacOS/Spice"

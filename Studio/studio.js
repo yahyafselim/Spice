@@ -19,7 +19,7 @@ const appearance = {
   speaking:      {seconds:  4, swing: .44, energy: 46, still: .74},
   failed:        {seconds: 20, swing:   0, energy: 38, still: .50},
 };
-const scene = {phase: "ready", warmth: .25, energy: 15, angle: -1, last: 0, paint: ""};
+const scene = {phase: "ready", warmth: .25, angle: -1, last: 0, paint: ""};
 let failureTimer;
 const displayPhase = () => failureTimer ? "failed" : state.phase === "wakeListening" ? "listening" : state.phase;
 const statusText = {
@@ -45,17 +45,13 @@ function tintFrame(now) {
   const still = reducedMotion.matches;
   const ease = still ? 1 : 1 - Math.exp(-elapsed / 360);
   const warmth = still ? tone.still : .5 + Math.sin(scene.angle) * tone.swing;
-  const energy = tone.energy + (still || scene.phase === "failed" ? 0 : Math.sin(scene.angle) * tone.swing * 4);
   scene.warmth += (warmth - scene.warmth) * ease;
-  scene.energy += (energy - scene.energy) * ease;
-  const blend = (scene.warmth * 100).toFixed(1) + "%";
-  const strength = scene.energy.toFixed(1) + "%";
-  const stamp = blend + "/" + strength;
-  if (stamp === scene.paint) return;
-  scene.paint = stamp;
+  // Keep the animated palette local to the canvas. Repaint Studio only on state changes.
+  if (scene.paint === scene.phase) return;
+  scene.paint = scene.phase;
   const style = document.documentElement.style;
-  style.setProperty("--warmth", blend);
-  style.setProperty("--energy", strength);
+  style.setProperty("--warmth", tone.still * 100 + "%");
+  style.setProperty("--energy", tone.energy + "%");
 }
 function showFailure(text, target = "notice") {
   const notice = byId(target);
@@ -70,16 +66,133 @@ function showFailure(text, target = "notice") {
 }
 const post = (action, data = {}) => window.webkit.messageHandlers.spice.postMessage({action, ...data});
 
-function noteURL(note) {
-  return state.graph.urls[note];
+const selectedNotes = new Set();
+const noteLimit = 4;
+
+function toggleNote(name) {
+  if (state.busy) return;
+  if (selectedNotes.has(name)) selectedNotes.delete(name);
+  else if (selectedNotes.size < noteLimit) {
+    selectedNotes.add(name);
+    selectionStart = performance.now();
+  }
+  else {
+    byId("selection-count").textContent = "Four notes selected. Remove one to add another.";
+    return;
+  }
+  updateSelection();
+}
+
+function updateSelection() {
+  updateActivePaths();
+  const count = selectedNotes.size;
+  byId("selection-count").textContent = count
+    ? `${count} of ${noteLimit} notes selected for your next message`
+    : "Select up to four notes for your next message.";
+  byId("clear-notes").disabled = state.busy || !count;
+  for (const button of byId("graph-links").children) {
+    button.setAttribute("aria-pressed", String(selectedNotes.has(button.textContent)));
+    button.disabled = state.busy;
+  }
+  const list = byId("selected-notes");
+  list.hidden = !count;
+  list.replaceChildren(...Array.from(selectedNotes, name => {
+    const button = element("button", "quiet", name + " ×");
+    button.type = "button";
+    button.disabled = state.busy;
+    button.setAttribute("aria-label", "Remove " + name);
+    button.onclick = () => toggleNote(name);
+    return button;
+  }));
+}
+
+function clearNotes() {
+  selectedNotes.clear();
+  updateSelection();
+}
+
+byId("clear-notes").onclick = clearNotes;
+
+const vaultAccess = new Set();
+const pulses = new Map();
+const selectionRoutes = new Map();
+let selectionStart = 0;
+let selectionDepth = 0;
+let activePaths = [];
+let activeNodes = new Set();
+
+function updateActivePaths() {
+  const {nodes, edges} = state.graph;
+  const neighbors = new Map(nodes.map(name => [name, []]));
+  for (const [a, b] of edges) {
+    neighbors.get(a)?.push(b);
+    neighbors.get(b)?.push(a);
+  }
+  const root = graphHub(nodes);
+  const parent = new Map([[root, null]]);
+  const queue = [root];
+  for (const name of queue) {
+    for (const adjacent of neighbors.get(name) ?? []) {
+      if (parent.has(adjacent)) continue;
+      parent.set(adjacent, name);
+      queue.push(adjacent);
+    }
+  }
+  // Each child has one parent, so shared trunks are illuminated only once.
+  selectionRoutes.clear();
+  selectionDepth = 0;
+  for (const target of selectedNotes) {
+    if (!neighbors.has(target)) continue;
+    const path = [target];
+    while (parent.get(path[0])) path.unshift(parent.get(path[0]));
+    const detached = path[0] !== root;
+    if (detached) path.unshift(root);
+    selectionDepth = Math.max(selectionDepth, path.length - 1);
+    path.forEach((name, depth) => selectionRoutes.set(name, {
+      from: path[depth - 1], depth, detached: detached && depth > 0
+    }));
+  }
+  activeNodes = new Set();
+  activePaths = [];
+  const routes = [];
+  for (const target of new Set([...vaultAccess, ...pulses.keys()])) {
+    if (!neighbors.has(target)) continue;
+    const route = [target];
+    let step = target;
+    while (parent.get(step)) {
+      const previous = parent.get(step);
+      if (!activeNodes.has(step)) activePaths.push([previous, step]);
+      activeNodes.add(step);
+      route.unshift(previous);
+      step = previous;
+    }
+    if (step === root) activeNodes.add(step);
+    routes.push(route.join(" → "));
+  }
+  const status = byId("graph-access");
+  status.textContent = routes.join(" · ");
+  status.hidden = !routes.length;
+  for (const link of byId("graph-links").children) {
+    link.classList.toggle("active-note", activeNodes.has(link.textContent));
+  }
+}
+
+function pulseNote(name) {
+  clearTimeout(pulses.get(name));
+  pulses.set(name, setTimeout(() => {
+    pulses.delete(name);
+    updateActivePaths();
+  }, 1600));
+  updateActivePaths();
 }
 
 function renderGraphLinks() {
   const {nodes, edges} = state.graph;
   byId("graph-count").textContent = nodes.length + " notes · " + edges.length + " links";
   byId("graph-links").replaceChildren(...nodes.map((note) => {
-    const link = element("a", "", note);
-    link.href = noteURL(note);
+    const link = element("button", "", note);
+    link.type = "button";
+    link.onclick = () => toggleNote(note);
     return link;
   }));
 }
@@ -131,6 +244,7 @@ function graphDrawOrder(hub) {
     Number(name === hub) - Number(other === hub) || a.depth - b.depth);
 }
 
+let graphEnergy = 0;
 function drawGraph(time = performance.now()) {
   const canvas = byId("graph-canvas");
   const [ctx, width, height] = setCanvas(canvas);
@@ -141,6 +255,19 @@ function drawGraph(time = performance.now()) {
   const hub = graphHub(nodes);
   const orbit = nodes.filter((node) => node !== hub);
   if (!hub) return;
+
+  const engaged = activeNodes.size > 0 || ["working", "researching"].includes(state.phase);
+  const still = reducedMotion.matches;
+  graphEnergy += (Number(engaged) - graphEnergy) * (still ? 1 : engaged ? .22 : .07);
+  const breath = still ? .5 : .5 - .5 * Math.cos(time * .0011);
+  const light = .06 + .28 * breath + .56 * graphEnergy;
+  const reach = Math.min(width, height) * .72;
+  const ambient = ctx.createRadialGradient(width / 2, height / 2, 0, width / 2, height / 2, reach);
+  ambient.addColorStop(0, `rgba(255,145,99,${light * .37})`);
+  ambient.addColorStop(.5, `rgba(116,153,255,${light * .28})`);
+  ambient.addColorStop(1, "rgba(116,153,255,0)");
+  ctx.fillStyle = ambient;
+  ctx.fillRect(0, 0, width, height);
 
   // Perspective makes the linked notes' depth visible as the graph rotates.
   for (const latitude of [-.57, 0, .57]) {
@@ -174,53 +301,99 @@ function drawGraph(time = performance.now()) {
     graphPositions.set(note, project([Math.cos(phase) * horizontal, y, Math.sin(phase) * horizontal], width, height));
   });
 
-  const pulsing = scene.phase !== "ready" && !reducedMotion.matches;
-  const ordered = edges.map(([first, second]) => [graphPositions.get(first), graphPositions.get(second)])
-    .filter(([a, b]) => a && b)
-    .sort(([a, b], [c, d]) => a.depth + b.depth - c.depth - d.depth);
-  for (const [index, [a, b]] of ordered.entries()) {
-    const glow = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
-    glow.addColorStop(0, a.depth > 0 ? "#9fc4ffcb" : "#829ed578");
-    glow.addColorStop(.5, "#b77e8a73");
-    glow.addColorStop(1, b.depth > 0 ? "#9fc4ffcb" : "#829ed578");
-    ctx.strokeStyle = glow;
-    ctx.lineWidth = (a.zoom + b.zoom) * .73;
+  // Static topology stays muted. Draw the actual paths over it, outward from SOUL.
+  function drawEdge([from, to], active) {
+    const a = graphPositions.get(from), b = graphPositions.get(to);
+    if (!a || !b) return;
+    ctx.strokeStyle = active ? "#ffc184" : "#8395b462";
+    ctx.lineWidth = active ? 2 : .85;
+    ctx.shadowColor = "#ff995a";
+    ctx.shadowBlur = active ? 7 + 6 * light : 0;
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
     ctx.stroke();
-    if (pulsing && index % 3 === 0) {
-      const position = (time * .00055 + index * .17) % 1;
-      ctx.fillStyle = "#ffe0b6";
-      ctx.shadowColor = "#779fea";
-      ctx.shadowBlur = 10;
+    if (active && !reducedMotion.matches) {
+      const t = (time / 1300) % 1;
+      ctx.fillStyle = "#fff5d5";
       ctx.beginPath();
-      ctx.arc(a.x + (b.x - a.x) * position, a.y + (b.y - a.y) * position, 2.2, 0, Math.PI * 2);
+      ctx.arc(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, 2.5, 0, Math.PI * 2);
       ctx.fill();
-      ctx.shadowBlur = 0;
     }
+    ctx.shadowBlur = 0;
   }
+  for (const edge of edges) drawEdge(edge, false);
+  for (const edge of activePaths) drawEdge(edge, true);
+
+  // One pulse travels outward, splitting at branch points. Dashed rays
+  // indicate a context selection without a corresponding vault link.
+  const elapsed = Math.max(0, time - selectionStart);
+  const beat = still ? .6 : .5 + .5 * Math.cos(elapsed * .004);
+  const wave = (elapsed / 440) % (selectionDepth + 1);
+  ctx.save();
+  ctx.lineCap = "round";
+  for (const [name, {from, depth, detached}] of selectionRoutes) {
+    if (!depth) continue;
+    const a = graphPositions.get(from), b = graphPositions.get(name);
+    const gradient = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
+    gradient.addColorStop(0, from === hub ? "#ffad68" : "#88baff");
+    gradient.addColorStop(1, selectedNotes.has(name) ? "#91edda" : "#88baff");
+    ctx.setLineDash(detached ? [5, 7] : []);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.strokeStyle = gradient;
+    ctx.globalAlpha = .14 + .08 * beat;
+    ctx.lineWidth = 8;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.shadowColor = "#729dff";
+    ctx.shadowBlur = 9 + 5 * beat;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+    const t = wave - depth + 1;
+    if (!still && t >= 0 && t < 1) {
+      ctx.shadowColor = "#91edda";
+      ctx.fillStyle = "#f2fffc";
+      ctx.beginPath();
+      ctx.arc(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.shadowBlur = 0;
+  }
+  ctx.restore();
 
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   for (const [name, p] of graphDrawOrder(hub)) {
     const isHub = name === hub;
-    const diameter = (isHub ? 24 : 15) * p.zoom;
-    const gradient = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, diameter);
-    gradient.addColorStop(0, isHub ? "#fff1cd" : "#c8dbff");
-    gradient.addColorStop(.19, p.depth > 0 || isHub ? "#ffc08a" : "#9db5e9");
-    gradient.addColorStop(.38, "#ff9f7770");
-    gradient.addColorStop(1, "#f5825900");
-    ctx.fillStyle = gradient;
+    const active = activeNodes.has(name);
+    const linked = selectionRoutes.has(name);
+    const selected = selectedNotes.has(name);
+    const radius = (isHub ? 7 : selected ? 6 : linked ? 5 : 4) * p.zoom;
+    const shimmer = still ? .5 : .5 + .5 * Math.sin(time * .0016 + p.depth * 5);
+    const halo = radius * (linked ? 5 + beat : isHub ? 5 : 4);
+    const tint = selected ? "145,237,218" : linked && !isHub ? "114,157,255" : active || linked ? "255,158,80" : "132,181,255";
+    const glow = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, halo);
+    const brightness = linked ? .75 + .2 * beat : active ? .8 : light * (.18 + .65 * shimmer);
+    glow.addColorStop(0, `rgba(${tint},${brightness})`);
+    glow.addColorStop(1, `rgba(${tint},0)`);
+    ctx.fillStyle = glow;
+    ctx.fillRect(p.x - halo, p.y - halo, halo * 2, halo * 2);
+    const ink = selected ? "#c7fff2" : linked && !isHub ? "#c4deff" : "#ffe4af";
+    ctx.fillStyle = linked || active ? ink : "#abc2e2";
+    ctx.shadowColor = `rgb(${tint})`;
+    ctx.shadowBlur = linked || active ? 14 : 0;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, diameter, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
     ctx.fill();
+    ctx.shadowBlur = 0;
     const labelAt = p.y + (isHub ? 21 : 15) * p.zoom;
     ctx.font = `${isHub ? 650 : 550} ${12 * p.zoom}px -apple-system, sans-serif`;
     ctx.strokeStyle = "#19151b";
     ctx.lineWidth = 3;
     ctx.strokeText(name, p.x, labelAt, Math.min(134, width * .25));
-    ctx.fillStyle = isHub || p.depth > 0 ? "#ffece0" : "#e9ccd4";
+    ctx.fillStyle = linked || active ? ink : "#c7d2e5";
     ctx.fillText(name, p.x, labelAt, Math.min(134, width * .25));
   }
 }
@@ -265,7 +438,7 @@ function attachGraphControls() {
     const hub = graphHub(state.graph.nodes);
     const candidates = graphDrawOrder(hub).reverse();
     const note = candidates.find(([name, p]) => Math.hypot(p.x - x, p.y - y) < (name === hub ? 24 : 15) * p.zoom);
-    if (note) window.open(noteURL(note[0]), "_self");
+    if (note) toggleNote(note[0]);
   });
   canvas.addEventListener("pointercancel", () => { view.drag = null; });
   canvas.addEventListener("keydown", (event) => {
@@ -288,30 +461,68 @@ const paint = Array.from({length: 170}, (_, index) => ({
   weight: .42 + ((index * 19) % 17) / 15,
   spin: .1 + index % 9 / 27,
 }));
+// Kokoro emits mono 24 kHz PCM16 WAV. Keep a 20 ms volume envelope
+// and sample it by playback position so seeking and replay stay synchronized.
+function speechEnvelope(encoded) {
+  const wav = atob(encoded);
+  const bytes = new DataView(Uint8Array.from(wav, c => c.charCodeAt(0)).buffer);
+  const levels = [];
+  for (let offset = 12; offset + 8 <= wav.length;) {
+    const length = bytes.getUint32(offset + 4, true);
+    const start = offset + 8;
+    if (start + length > wav.length) break;
+    if (wav.slice(offset, offset + 4) === "data") {
+      const samples = Math.floor(length / 2);
+      for (let i = 0; i < samples; i += 480) {
+        const end = Math.min(samples, i + 480);
+        let power = 0;
+        for (let j = i; j < end; j++) {
+          const sample = bytes.getInt16(start + j * 2, true) / 32768;
+          power += sample * sample;
+        }
+        const rms = Math.sqrt(power / (end - i));
+        levels.push(Math.min(1, Math.sqrt(Math.max(0, rms - .004) * 6)));
+      }
+      break;
+    }
+    offset = start + length + length % 2;
+  }
+  return levels;
+}
+
+let voiceLevels = [];
 let intensity = .22;
 let lastFrame = 0;
+let orbVisible = true;
+let stillFrame = "";
+new IntersectionObserver(([entry]) => { orbVisible = entry.isIntersecting; }).observe(byId("orb"));
 function drawOrb(now) {
   requestAnimationFrame(drawOrb);
   if (document.hidden || now - lastFrame < 38) return;
   lastFrame = now;
   tintFrame(now);
-  if (state.page !== "overview") return;
+  if (state.page !== "overview" || !orbVisible) return;
   const canvas = byId("orb");
+  const phase = scene.phase;
+  const key = reducedMotion.matches ? [phase, canvas.clientWidth, canvas.clientHeight, devicePixelRatio].join("/") : "";
+  if (key && key === stillFrame) return;
+  stillFrame = key;
   const [ctx, width, height] = setCanvas(canvas);
   if (!width || !height) return;
-  const phase = scene.phase;
   let signal = ({ready: .24, listening: .57, transcribing: .58, researching: .51, working: .61, synthesizing: .69, speaking: .92, failed: .59})[phase] || .24;
-  if (state.meter?.analyser && ["listening", "speaking"].includes(phase)) {
-    const {analyser, values} = state.meter;
-    analyser.getByteFrequencyData(values);
-    const energy = values.slice(3, 42).reduce((a, b) => a + b, 0) / (39 * 255);
-    signal = Math.min(1.25, signal + energy * .9);
+  const speaking = phase === "speaking" && voiceLevels.length > 0 && !reducedMotion.matches;
+  if (speaking) {
+    const player = byId("player");
+    const frame = Math.floor(player.currentTime * 50);
+    const level = player.paused ? 0 : Math.max(voiceLevels[frame] ?? 0, voiceLevels[frame + 1] ?? 0);
+    signal = .16 + level * 1.3;
   }
-  intensity += (signal - intensity) * .09;
+  const response = speaking ? (signal > intensity ? .83 : .46) : .09;
+  intensity = reducedMotion.matches ? signal : intensity + (signal - intensity) * response;
   const t = reducedMotion.matches ? 0 : now / 1000;
   const x = width * .5, y = height * .49;
   const base = Math.min(width * .31, height * .386);
-  const radius = base * (.93 + intensity * .18 + Math.sin(t * 2.2) * .02);
+  const radius = base * (speaking ? .81 + intensity * .23 : .93 + intensity * .18 + Math.sin(t * 2.2) * .02);
   const warm = scene.warmth;
   const failed = phase === "failed";
   ctx.clearRect(0, 0, width, height);
@@ -322,7 +533,7 @@ function drawOrb(now) {
     gradient.addColorStop(0, colors[0]);
     gradient.addColorStop(.54, colors[1]);
     gradient.addColorStop(1, colors[2]);
-    ctx.globalAlpha = opacity;
+    ctx.globalAlpha = opacity * (speaking ? .42 + intensity * .39 : 1);
     ctx.fillStyle = gradient;
     ctx.fillRect(0, 0, width, height);
   }
@@ -461,8 +672,11 @@ setInterval(() => {
 }, 2500);
 
 function updateControls() {
+  byId("attach").disabled = state.busy || byId("attachments").childElementCount >= 4;
+  byId("attachments").querySelectorAll("button").forEach(button => { button.disabled = state.busy; });
   const deep = byId("deep").checked;
-  for (const id of ["deep","send","model","workspace","new-chat","voice-preview"]) byId(id).disabled = state.busy;
+  for (const id of ["deep","send","model","deep-model","workspace","new-chat","voice-preview"]) byId(id).disabled = state.busy;
+  document.querySelectorAll(".lesson-button").forEach(button => { button.disabled = state.busy; });
   for (const review of reviews.values()) review.undo.disabled = state.busy || review.undo.dataset.finished === "true";
   const recording = state.phase === "listening";
   byId("mic").disabled = state.busy && !recording;
@@ -475,14 +689,20 @@ function updateControls() {
   byId("voice-choice").disabled = deep || state.busy;
   byId("voice-preview").disabled = deep || state.busy || activeMode === "deep";
   const research = byId("research").checked;
+  byId("effort-control").hidden = !deep;
+  byId("effort").disabled = !deep || state.busy;
+  byId("effort").options[0].text = research ? "Auto · Medium" : "Auto · High";
   byId("research-options").hidden = !research;
-  byId("recall-options").hidden = research;
-  byId("exclude-recall").disabled = state.busy;
+  byId("clear-notes").disabled = state.busy || !selectedNotes.size;
+  for (const id of ["graph-links", "selected-notes"]) {
+    for (const button of byId(id).children) button.disabled = state.busy;
+  }
+  byId("voice-help").textContent = deep || activeMode === "deep" ? "Voice playback is available with the Everyday model." : "";
   byId("prompt-label").textContent = research ? "Question for Spice" : "Message";
   byId("prompt").placeholder = research ? "What should Spice find out?" : "Message Spice…";
   for (const id of ["research", "research-query", "search-port", "wiki-contact"]) byId(id).disabled = state.busy;
   byId("metric-tokens").textContent = research ? "Research" : (deep ? "Deep Thinking" : "Everyday");
-  byId("voice-status").textContent = deep || activeMode === "deep" ? "Available on 4B" : "Kokoro";
+  byId("voice-status").textContent = deep || activeMode === "deep" ? "Available in Everyday" : "Kokoro";
   updateStatus();
 }
 window.spiceReceive = ({event, text, ...data}) => {
@@ -490,6 +710,66 @@ window.spiceReceive = ({event, text, ...data}) => {
     state.events.unshift({event, text});
     state.events.length = Math.min(state.events.length, 100);
     renderActivity();
+  }
+  if (event === "contextInspection") {
+    const panel = byId("context-inspection");
+    panel.hidden = false;
+    if (data.measured) {
+      byId("context-caption").textContent = byId("context-caption").textContent.replace("~", "");
+    }
+    const stats = element("p", "", `~${data.saved.toLocaleString()} input tokens removed · up to ${data.output.toLocaleString()} output tokens`);
+    panel.replaceChildren(stats);
+    function group(label, entries) {
+      if (!entries.length) return;
+      const list = element("ul");
+      for (const entry of entries) list.append(element("li", "", entry));
+      panel.append(element("strong", "", label), list);
+    }
+    group("Included in this request", ["System instructions and current request", ...data.retained,
+      ...new Set(data.recalls.map(name => "Prescience · " + name))]);
+    const removed = [...data.removed];
+    if (data.duplicates) removed.push(`${data.duplicates} duplicate memory excerpts`);
+    group("Historical results retained for cache reuse", data.historical ?? []);
+    group("Released", removed);
+  }
+  if (event === "contextUsage") {
+    byId("context-inspection").hidden = true;
+    byId("context-details").hidden = !data.estimate;
+    byId("context-caption").textContent = data.capacity
+      ? `Last request context · ~${data.estimate.toLocaleString()} / ${data.capacity.toLocaleString()} tokens`
+      : `Last request context · ~${(data.estimate ?? 0).toLocaleString()} tokens`;
+    byId("context-meter").hidden = !data.capacity;
+    if (data.capacity) {
+      byId("context-meter").max = data.capacity;
+      byId("context-meter").value = data.estimate;
+    }
+    const skills = data.skills ?? [];
+    byId("context-skills").hidden = !skills.length;
+    byId("context-skills").textContent = skills.length ? `Skills used: ${skills.join(", ")}` : "";
+    byId("context-summary").textContent = (data.summary ?? []).join("\n\n") || "No earlier conversation excerpts included.";
+  }
+  if (event === "lessonProposal") {
+    const card = element("section", "edit-review");
+    card.id = "lesson-" + data.id;
+    card.append(element("strong", "", "Save a lesson to Prescience?"), element("p", "", text));
+    for (const [label, action] of [["Remember", "rememberLesson"], ["Dismiss", "dismissLesson"]]) {
+      const button = element("button", "quiet lesson-button", label);
+      button.type = "button";
+      button.disabled = state.busy;
+      button.onclick = () => post(action, {id: data.id});
+      card.append(button);
+    }
+    const status = element("p", "lesson-status");
+    status.setAttribute("role", "status");
+    card.append(status);
+    followLatest(() => byId("messages").append(card));
+  }
+  if (event === "lessonResult") {
+    const card = byId("lesson-" + data.id);
+    if (card) {
+      card.querySelector(".lesson-status").textContent = text;
+      if (data.resolved) card.querySelectorAll("button").forEach(button => button.remove());
+    }
   }
   if (event === "editReview") renderEditReview(data.id, data.files, data.checks, data.canUndo);
   if (event === "editReviewStatus") {
@@ -510,7 +790,7 @@ window.spiceReceive = ({event, text, ...data}) => {
     if (state.busy) state.phase = "working";
     byId("metric-model").textContent = text;
     byId("metric-rate").textContent = data.deep ? "llama.cpp" : "oMLX";
-    byId("metric-route").textContent = data.deep ? "Muse" : "Everyday";
+    byId("metric-route").textContent = data.deep ? (data.effort || "Deep Thinking") : "Everyday";
     activeMode = data.deep ? "deep" : "normal";
   }
   if (event === "turnPhase") {
@@ -531,7 +811,7 @@ window.spiceReceive = ({event, text, ...data}) => {
     const pane = byId("preview-text");
     pane.append(document.createTextNode(text));
     pane.scrollTop = pane.scrollHeight;
-    byId("preview-status").textContent = activeMode === "deep" ? "Streaming from Muse…" : "Streaming from Qwen…";
+    byId("preview-status").textContent = "Streaming from " + byId("metric-model").textContent + "…";
   }
   if (event === "citations" && answer) {
     const list = element("ul", "research-citations");
@@ -548,16 +828,32 @@ window.spiceReceive = ({event, text, ...data}) => {
     }
     followLatest(() => answer.after(list));
   }
-  if (event === "memoryReview") {
+  if (event === "readingFiles") {
+    state.busy = true;
+    byId("notice").textContent = "Reading local files…";
+  }
+  if (event === "attachments") {
+    const list = byId("attachments");
+    list.replaceChildren();
+    list.hidden = !data.files.length;
+    for (const file of data.files) {
+      const remove = element("button", "quiet", file.name + " ×");
+      remove.type = "button";
+      remove.title = file.size + " characters · Remove from next request";
+      remove.setAttribute("aria-label", "Remove " + file.name);
+      remove.onclick = () => post("removeAttachment", {id: file.id});
+      list.append(remove);
+    }
+  }
+  if (event === "memoryReview" || event === "attachmentReview") {
     const card = element("details", "edit-review");
-    card.append(element("summary", "", "Prescience used this turn"));
-    if (data.excluded) card.append(element("p", "field-help", "Excluded from automatic recall: " + data.excluded));
+    card.append(element("summary", "", event === "attachmentReview" ? "Local attachment excerpts" : "Prescience used this turn"));
     for (const source of data.sources) {
       const note = element("details", "edit-file");
       note.append(element("summary", "", source.name + " · " + source.kind), element("p", "source-excerpt", source.text));
       card.append(note);
     }
-    for (const change of data.changes) {
+    for (const change of data.changes ?? []) {
       const note = element("details", "edit-file");
       note.append(element("summary", "", change.result));
       if (change.previous) note.append(element("pre", "edit-diff", "Previous\n" + change.previous));
@@ -574,9 +870,19 @@ window.spiceReceive = ({event, text, ...data}) => {
   if (event === "failure") showFailure(text);
   if (event === "voice" && data.phase === "synthesizing") state.phase = "synthesizing";
   if (event === "workspace") byId("workspace").textContent = text;
-  if (event === "selection") byId("model").textContent = text;
+  if (event === "selection") {
+    byId("model").textContent = text;
+    byId("deep-model").textContent = data.deepName;
+  }
+  if (event === "loadingModel") {
+    state.busy = true;
+    state.phase = "working";
+    byId("notice").textContent = "Loading " + text + "…";
+  }
+  if (event === "selectMode") byId("deep").checked = data.deep;
   if (event === "audio") {
     const player = byId("player");
+    voiceLevels = speechEnvelope(text);
     player.src = "data:audio/wav;base64," + text;
     player.hidden = false;
     voicePlaying = true;
@@ -586,17 +892,18 @@ window.spiceReceive = ({event, text, ...data}) => {
       playbackStopped();
     });
   }
+  if (event === "vaultAccess" || event === "vaultIdle") {
+    if (event === "vaultIdle") vaultAccess.clear();
+    else for (const name of data.names) vaultAccess.add(name);
+    updateActivePaths();
+  }
+  if (event === "vaultPulse") data.names.forEach(pulseNote);
   if (event === "vault") {
-    const selected = byId("note-context").value;
-    const excluded = byId("exclude-recall").value;
     state.graph = data.graph;
     renderGraphLinks();
-    byId("note-context").replaceChildren(new Option("No note attached", ""), ...state.graph.nodes.map(note => new Option(note, note)));
-    byId("exclude-recall").replaceChildren(new Option("No exclusion", ""),
-      ...state.graph.nodes.filter(note => !["soul", "safeguards"].includes(note.toLowerCase())).map(note => new Option(note, note)));
-    if (state.graph.nodes.includes(excluded)) byId("exclude-recall").value = excluded;
-    if (state.graph.nodes.includes(selected)) byId("note-context").value = selected;
+    updateSelection();
   }
+  if (event === "clear" || event === "answer") clearNotes();
   if (event === "wakeStatus" || event === "wakeOff") {
     byId("wake-status").textContent = text;
     delete byId("wake-status").dataset.error;
@@ -626,15 +933,13 @@ window.spiceReceive = ({event, text, ...data}) => {
   if (event === "heard") {
     followLatest(() => addMessage("user", text), true);
     state.phase = "working";
-    if (!byId("research").checked) byId("note-context").value = "";
   }
   if (event === "clear") { byId("messages").replaceChildren(); answer = null; reviews.clear(); }
   if (event === "done") {
     state.busy = false;
     state.phase = state.phase === "speaking" ? "speaking" : "ready";
-    byId("deep").checked = false;
     if (document.activeElement === byId("stop")) byId("prompt").focus({preventScroll: true});
-    byId("preview-status").textContent = byId("preview-text").textContent ? "Reasoning stream complete." : "Enable Show preview to see the active model’s reasoning.";
+    updatePreview();
     resumeWake();
   }
   updateControls();
@@ -642,7 +947,7 @@ window.spiceReceive = ({event, text, ...data}) => {
 
 function setPage(event) {
   const page = location.hash.slice(1);
-  state.page = ["overview","activity","preview","brain"].includes(page) ? page : "overview";
+  state.page = ["overview","activity","brain","settings"].includes(page) ? page : "overview";
   document.querySelectorAll(".screen").forEach(panel => panel.hidden = panel.id !== state.page);
   document.querySelectorAll("[data-page]").forEach(link => {
     if (link.dataset.page === state.page) link.setAttribute("aria-current", "page");
@@ -692,20 +997,17 @@ function submitPrompt(prompt) {
   if (!source) return;
   byId("prompt").value = "";
   byId("preview-text").textContent = "";
+  updatePreview();
   byId("player").pause();
-  const note = source.research ? "" : byId("note-context").value;
-  if (!source.research) byId("note-context").value = "";
   answer = null;
   followLatest(() => addMessage("user", prompt), true);
   state.busy = true;
   state.phase = source.research ? "researching" : "working";
-  const options = {prompt, deep: byId("deep").checked, preview: byId("show-preview").checked};
+  const options = {prompt, notes: [...selectedNotes], deep: byId("deep").checked, effort: byId("effort").value, preview: byId("show-preview").checked};
   if (source.research) {
     post("research", {...options, ...source});
   } else {
-    post("turn", {...options, speak: byId("speak").checked, voice: byId("voice-choice").value,
-                  note, excludeRecall: byId("exclude-recall").value});
-    byId("exclude-recall").value = "";
+    post("turn", {...options, speak: byId("speak").checked, voice: byId("voice-choice").value});
   }
   if (document.activeElement === byId("send")) byId("prompt").focus({preventScroll: true});
   updateControls();
@@ -735,20 +1037,22 @@ byId("mic").onclick = () => {
   const source = researchOptions();
   if (!source) return;
   byId("preview-text").textContent = "";
+  updatePreview();
   byId("player").pause();
   answer = null;
   state.busy = true;
   const finishing = state.phase === "listening";
   state.phase = finishing ? "transcribing" : "micStarting";
-  post("mic", {...source, deep: byId("deep").checked, speak: byId("speak").checked,
+  post("mic", {...source, deep: byId("deep").checked, effort: byId("effort").value, speak: byId("speak").checked,
                preview: byId("show-preview").checked, voice: byId("voice-choice").value,
-               note: source.research ? "" : byId("note-context").value, excludeRecall: byId("exclude-recall").value});
-  if (finishing && !source.research) byId("exclude-recall").value = "";
+               notes: [...selectedNotes]});
   updateControls();
 };
 byId("stop").onclick = () => post("stop");
+byId("attach").onclick = () => post("attach");
 byId("workspace").onclick = () => post("workspace");
 byId("model").onclick = () => post("model");
+byId("deep-model").onclick = () => post("deepModel");
 byId("deep").onchange = updateControls;
 byId("research").onchange = () => {
   clearComposerNotice();
@@ -773,12 +1077,21 @@ byId("chat-jump").onclick = () => {
   prompt.focus({preventScroll: true});
   prompt.scrollIntoView({block: "center"});
 };
+function updatePreview() {
+  const enabled = byId("show-preview").checked;
+  const pane = byId("preview-text");
+  pane.hidden = !enabled;
+  byId("preview-status").textContent = !enabled ? "Preview off" :
+    pane.textContent ? "Reasoning stream complete." : "Waiting for model reasoning.";
+}
+byId("show-preview").onchange = updatePreview;
 byId("new-chat").onclick = () => {
   post("reset");
   reviews.clear();
-  byId("exclude-recall").value = "";
+  clearNotes();
   byId("messages").replaceChildren();
   byId("preview-text").textContent = "";
+  updatePreview();
   clearComposerNotice();
   byId("player").pause();
   answer = null;
