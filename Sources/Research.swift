@@ -128,9 +128,10 @@ enum Research {
                           contextUsage: (Int, Int?, [String], [String]) -> Void = { _, _, _, _ in }) async throws -> String
     {
         let selected = weights
-        let switching = model.runningModel != selected
+        let ngram = NgramMode.current().enabled(for: effort, deep: deep)
+        let switching = !model.canReuse(selected, ngram: ngram)
         let loading = Date()
-        try await model.start(selected, deep: deep)
+        try await model.start(selected, deep: deep, ngram: ngram)
         if switching { timing(String(format: "Backend ready · %.2f s", Date().timeIntervalSince(loading))) }
         let material = pages.enumerated().map { index, page in
             "[\(index + 1)] \(page.title)\n\(page.text)"
@@ -146,7 +147,8 @@ enum Research {
         ]
         contextUsage(ConversationContext.estimatedUnits(history), deep ? 16_384 : nil, [], skills.map(\.name))
         let result = try await model.streamCompletion(history, tools: [], deep: deep, effort: effort, reasoning: reasoning,
-                                           thinking: preview, delta: delta, timing: timing)
+                                           thinkingBudget: EverydayInference.budget(question, preview: preview, effort: effort, research: true),
+                                           delta: delta, timing: timing)
         guard !result.truncated, let answer = result.message["content"] as? String, !answer.isEmpty else {
             throw SpiceError("The model did not finish its research answer.")
         }

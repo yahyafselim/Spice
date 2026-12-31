@@ -9,17 +9,21 @@ const element = (tag, name, text) => {
 const state = {page: "overview", phase: "ready", busy: false, events: [], graph: {nodes: [], edges: [], urls: {}}};
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const appearance = {
-  ready:         {seconds: 20, swing: .24, energy: 15, still: .22},
-  micStarting:   {seconds: 12, swing: .28, energy: 20, still: .32},
-  listening:     {seconds: 10, swing: .32, energy: 23, still: .35},
-  transcribing:  {seconds:  8, swing: .38, energy: 24, still: .43},
-  researching:   {seconds:  8, swing: .36, energy: 24, still: .28},
-  working:       {seconds: 4.4, swing: .47, energy: 34, still: .44},
-  synthesizing:  {seconds:  6, swing: .39, energy: 30, still: .58},
-  speaking:      {seconds:  4, swing: .44, energy: 46, still: .74},
-  failed:        {seconds: 20, swing:   0, energy: 38, still: .50},
+  ready:         {seconds: 20, swing: .24, still: .22},
+  micStarting:   {seconds: 12, swing: .28, still: .32},
+  listening:     {seconds: 10, swing: .32, still: .35},
+  transcribing:  {seconds:  8, swing: .38, still: .43},
+  researching:   {seconds:  8, swing: .36, still: .28},
+  working:       {seconds: 4.4, swing: .47, still: .44},
+  synthesizing:  {seconds:  6, swing: .39, still: .58},
+  speaking:      {seconds:  4, swing: .44, still: .74},
+  failed:        {seconds: 20, swing:   0, still: .50},
 };
-const scene = {phase: "ready", warmth: .25, angle: -1, last: 0, paint: ""};
+const ambientTints = document.querySelectorAll(".ambient-tint");
+const scene = {phase: "ready", warmth: .25, angle: -1, last: 0, speed: 1 / 20, tint: ""};
+function approach(value, target, elapsed, duration) {
+  return reducedMotion.matches ? target : value + (target - value) * (1 - Math.exp(-elapsed / duration));
+}
 let failureTimer;
 const displayPhase = () => failureTimer ? "failed" : state.phase === "wakeListening" ? "listening" : state.phase;
 const statusText = {
@@ -41,17 +45,17 @@ function tintFrame(now) {
   const tone = appearance[scene.phase];
   const elapsed = Math.min(70, Math.max(0, now - scene.last));
   scene.last = now;
-  scene.angle += elapsed * Math.PI * 2 / (tone.seconds * 1000);
-  const still = reducedMotion.matches;
-  const ease = still ? 1 : 1 - Math.exp(-elapsed / 360);
-  const warmth = still ? tone.still : .5 + Math.sin(scene.angle) * tone.swing;
-  scene.warmth += (warmth - scene.warmth) * ease;
-  // Keep the animated palette local to the canvas. Repaint Studio only on state changes.
-  if (scene.paint === scene.phase) return;
-  scene.paint = scene.phase;
-  const style = document.documentElement.style;
-  style.setProperty("--warmth", tone.still * 100 + "%");
-  style.setProperty("--energy", tone.energy + "%");
+  scene.speed = approach(scene.speed, 1 / tone.seconds, elapsed, 480);
+  scene.angle += elapsed * Math.PI * 2 * scene.speed / 1000;
+  const warmth = reducedMotion.matches ? tone.still : .5 + Math.sin(scene.angle) * tone.swing;
+  scene.warmth = approach(scene.warmth, warmth, elapsed, 420);
+  // Vary only layer opacity. Inherited palette changes invalidate the entire interface.
+  const tint = scene.warmth.toFixed(3);
+  if (scene.tint !== tint) {
+    scene.tint = tint;
+    for (const layer of ambientTints) layer.style.opacity = tint;
+  }
+  return elapsed;
 }
 function showFailure(text, target = "notice") {
   const notice = byId(target);
@@ -197,8 +201,7 @@ function renderGraphLinks() {
   }));
 }
 
-function setCanvas(canvas) {
-  const bounds = canvas.getBoundingClientRect();
+function setCanvas(canvas, bounds = canvas.getBoundingClientRect()) {
   const ratio = Math.min(2, devicePixelRatio || 1);
   const width = Math.round(bounds.width * ratio);
   const height = Math.round(bounds.height * ratio);
@@ -337,7 +340,7 @@ function drawGraph(time = performance.now()) {
     const a = graphPositions.get(from), b = graphPositions.get(name);
     const gradient = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
     gradient.addColorStop(0, from === hub ? "#ffad68" : "#88baff");
-    gradient.addColorStop(1, selectedNotes.has(name) ? "#91edda" : "#88baff");
+    gradient.addColorStop(1, selectedNotes.has(name) ? "#ffc184" : "#88baff");
     ctx.setLineDash(detached ? [5, 7] : []);
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
@@ -353,8 +356,8 @@ function drawGraph(time = performance.now()) {
     ctx.stroke();
     const t = wave - depth + 1;
     if (!still && t >= 0 && t < 1) {
-      ctx.shadowColor = "#91edda";
-      ctx.fillStyle = "#f2fffc";
+      ctx.shadowColor = "#ffc184";
+      ctx.fillStyle = "#fff5d5";
       ctx.beginPath();
       ctx.arc(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, 3, 0, Math.PI * 2);
       ctx.fill();
@@ -373,14 +376,14 @@ function drawGraph(time = performance.now()) {
     const radius = (isHub ? 7 : selected ? 6 : linked ? 5 : 4) * p.zoom;
     const shimmer = still ? .5 : .5 + .5 * Math.sin(time * .0016 + p.depth * 5);
     const halo = radius * (linked ? 5 + beat : isHub ? 5 : 4);
-    const tint = selected ? "145,237,218" : linked && !isHub ? "114,157,255" : active || linked ? "255,158,80" : "132,181,255";
+    const tint = selected ? "255,193,132" : linked && !isHub ? "114,157,255" : active || linked ? "255,158,80" : "132,181,255";
     const glow = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, halo);
     const brightness = linked ? .75 + .2 * beat : active ? .8 : light * (.18 + .65 * shimmer);
     glow.addColorStop(0, `rgba(${tint},${brightness})`);
     glow.addColorStop(1, `rgba(${tint},0)`);
     ctx.fillStyle = glow;
     ctx.fillRect(p.x - halo, p.y - halo, halo * 2, halo * 2);
-    const ink = selected ? "#c7fff2" : linked && !isHub ? "#c4deff" : "#ffe4af";
+    const ink = selected ? "#ffedc9" : linked && !isHub ? "#c4deff" : "#ffe4af";
     ctx.fillStyle = linked || active ? ink : "#abc2e2";
     ctx.shadowColor = `rgb(${tint})`;
     ctx.shadowBlur = linked || active ? 14 : 0;
@@ -464,14 +467,21 @@ const paint = Array.from({length: 170}, (_, index) => ({
 // Kokoro emits mono 24 kHz PCM16 WAV. Keep a 20 ms volume envelope
 // and sample it by playback position so seeking and replay stay synchronized.
 function speechEnvelope(encoded) {
-  const wav = atob(encoded);
-  const bytes = new DataView(Uint8Array.from(wav, c => c.charCodeAt(0)).buffer);
+  let wav;
+  if (Uint8Array.fromBase64) {
+    wav = Uint8Array.fromBase64(encoded);
+  } else {
+    const decoded = atob(encoded);
+    wav = new Uint8Array(decoded.length);
+    for (let i = 0; i < decoded.length; i++) wav[i] = decoded.charCodeAt(i);
+  }
+  const bytes = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
   const levels = [];
   for (let offset = 12; offset + 8 <= wav.length;) {
     const length = bytes.getUint32(offset + 4, true);
     const start = offset + 8;
     if (start + length > wav.length) break;
-    if (wav.slice(offset, offset + 4) === "data") {
+    if (bytes.getUint32(offset) === 0x64617461) { // "data"
       const samples = Math.floor(length / 2);
       for (let i = 0; i < samples; i += 480) {
         const end = Math.min(samples, i + 480);
@@ -492,37 +502,47 @@ function speechEnvelope(encoded) {
 
 let voiceLevels = [];
 let intensity = .22;
-let lastFrame = 0;
+let nextFrame = 0;
+let speechMix = 0;
 let orbVisible = true;
 let stillFrame = "";
-new IntersectionObserver(([entry]) => { orbVisible = entry.isIntersecting; }).observe(byId("orb"));
+const orbCanvas = byId("orb");
+let orbBounds;
+new ResizeObserver(([entry]) => { orbBounds = entry.contentRect; }).observe(orbCanvas);
+new IntersectionObserver(([entry]) => { orbVisible = entry.isIntersecting; }).observe(orbCanvas);
 function drawOrb(now) {
   requestAnimationFrame(drawOrb);
-  if (document.hidden || now - lastFrame < 38) return;
-  lastFrame = now;
-  tintFrame(now);
-  if (state.page !== "overview" || !orbVisible) return;
-  const canvas = byId("orb");
+  if (document.hidden || now < nextFrame - 1) return;
+  const visible = state.page === "overview" && orbVisible;
+  // Align with refresh intervals instead of rounding 38 ms up to three 60 Hz frames.
+  const fps = visible && !reducedMotion.matches && (scene.phase === "speaking" || speechMix > .02) ? 60 : 30;
+  const interval = 1000 / fps;
+  nextFrame = Math.max(nextFrame + interval, now + interval * .5);
+  const elapsed = tintFrame(now);
+  if (!visible) return;
+  const canvas = orbCanvas;
   const phase = scene.phase;
   const key = reducedMotion.matches ? [phase, canvas.clientWidth, canvas.clientHeight, devicePixelRatio].join("/") : "";
   if (key && key === stillFrame) return;
-  stillFrame = key;
-  const [ctx, width, height] = setCanvas(canvas);
+  const [ctx, width, height] = setCanvas(canvas, orbBounds);
   if (!width || !height) return;
-  let signal = ({ready: .24, listening: .57, transcribing: .58, researching: .51, working: .61, synthesizing: .69, speaking: .92, failed: .59})[phase] || .24;
+  stillFrame = key;
+  let signal = ({ready: .24, micStarting: .32, listening: .57, transcribing: .58, researching: .51, working: .61, synthesizing: .69, speaking: .92, failed: .59})[phase] || .24;
   const speaking = phase === "speaking" && voiceLevels.length > 0 && !reducedMotion.matches;
+  speechMix = approach(speechMix, speaking ? 1 : 0, elapsed, speaking ? 180 : 310);
   if (speaking) {
     const player = byId("player");
     const frame = Math.floor(player.currentTime * 50);
     const level = player.paused ? 0 : Math.max(voiceLevels[frame] ?? 0, voiceLevels[frame + 1] ?? 0);
-    signal = .16 + level * 1.3;
+    signal = .32 + level * .93;
   }
-  const response = speaking ? (signal > intensity ? .83 : .46) : .09;
-  intensity = reducedMotion.matches ? signal : intensity + (signal - intensity) * response;
+  const response = speaking ? (signal > intensity ? 72 : 145) + 150 * (1 - speechMix) : 330;
+  intensity = approach(intensity, signal, elapsed, response);
   const t = reducedMotion.matches ? 0 : now / 1000;
   const x = width * .5, y = height * .49;
   const base = Math.min(width * .31, height * .386);
-  const radius = base * (speaking ? .81 + intensity * .23 : .93 + intensity * .18 + Math.sin(t * 2.2) * .02);
+  const breath = Math.sin(t * 2.2) * .02 * (1 - speechMix);
+  const radius = base * (.93 + intensity * .18 - speechMix * .05 + breath);
   const warm = scene.warmth;
   const failed = phase === "failed";
   ctx.clearRect(0, 0, width, height);
@@ -533,7 +553,7 @@ function drawOrb(now) {
     gradient.addColorStop(0, colors[0]);
     gradient.addColorStop(.54, colors[1]);
     gradient.addColorStop(1, colors[2]);
-    ctx.globalAlpha = opacity * (speaking ? .42 + intensity * .39 : 1);
+    ctx.globalAlpha = opacity * (1 + speechMix * (intensity * .39 - .48));
     ctx.fillStyle = gradient;
     ctx.fillRect(0, 0, width, height);
   }
@@ -645,7 +665,7 @@ function renderEditReview(id, files, checks, canUndo) {
   }
   for (const check of checks) {
     const row = element("details", "edit-check");
-    row.append(element("summary", "", "Python · " + check.path + " · " + check.status),
+    row.append(element("summary", "", (/\.html$/i.test(check.path) ? "Layout · " : "Python · ") + check.path + " · " + check.status),
                element("pre", "edit-diff", check.output));
     card.append(row);
   }
@@ -675,7 +695,7 @@ function updateControls() {
   byId("attach").disabled = state.busy || byId("attachments").childElementCount >= 4;
   byId("attachments").querySelectorAll("button").forEach(button => { button.disabled = state.busy; });
   const deep = byId("deep").checked;
-  for (const id of ["deep","send","model","deep-model","workspace","new-chat","voice-preview"]) byId(id).disabled = state.busy;
+  for (const id of ["deep","ngram","send","model","deep-model","workspace","new-chat","voice-preview"]) byId(id).disabled = state.busy;
   document.querySelectorAll(".lesson-button").forEach(button => { button.disabled = state.busy; });
   for (const review of reviews.values()) review.undo.disabled = state.busy || review.undo.dataset.finished === "true";
   const recording = state.phase === "listening";
@@ -691,7 +711,7 @@ function updateControls() {
   const research = byId("research").checked;
   byId("effort-control").hidden = !deep;
   byId("effort").disabled = !deep || state.busy;
-  byId("effort").options[0].text = research ? "Auto · Medium" : "Auto · High";
+  byId("effort").options[0].text = research ? "Auto · Medium" : "Auto · Per turn";
   byId("research-options").hidden = !research;
   byId("clear-notes").disabled = state.busy || !selectedNotes.size;
   for (const id of ["graph-links", "selected-notes"]) {
@@ -719,6 +739,13 @@ window.spiceReceive = ({event, text, ...data}) => {
     }
     const stats = element("p", "", `~${data.saved.toLocaleString()} input tokens removed · up to ${data.output.toLocaleString()} output tokens`);
     panel.replaceChildren(stats);
+    if (data.effort) byId("metric-route").textContent = data.effort;
+    if (data.thinkingSuppressed) {
+      byId("preview-text").dataset.skipped = "true";
+      updatePreview();
+    }
+    if (data.backendOptions) panel.append(element("p", "", data.backendOptions));
+    if (data.tools?.length) panel.append(element("p", "", "Available tools · " + data.tools.join(", ")));
     function group(label, entries) {
       if (!entries.length) return;
       const list = element("ul");
@@ -787,6 +814,7 @@ window.spiceReceive = ({event, text, ...data}) => {
     }
   }
   if (event === "model") {
+    delete byId("preview-text").dataset.skipped;
     if (state.busy) state.phase = "working";
     byId("metric-model").textContent = text;
     byId("metric-rate").textContent = data.deep ? "llama.cpp" : "oMLX";
@@ -851,6 +879,19 @@ window.spiceReceive = ({event, text, ...data}) => {
     for (const source of data.sources) {
       const note = element("details", "edit-file");
       note.append(element("summary", "", source.name + " · " + source.kind), element("p", "source-excerpt", source.text));
+      if (source.kind === "Recalled" && source.name.startsWith("Lessons/")) {
+        const controls = element("div", "lesson-feedback");
+        for (const label of ["Helpful", "Not helpful"]) {
+          const button = element("button", "quiet lesson-button", label);
+          button.type = "button";
+          button.onclick = () => {
+            post("rateLesson", {name: source.name, helpful: label === "Helpful"});
+            controls.remove();
+          };
+          controls.append(button);
+        }
+        note.append(controls);
+      }
       card.append(note);
     }
     for (const change of data.changes ?? []) {
@@ -873,6 +914,7 @@ window.spiceReceive = ({event, text, ...data}) => {
   if (event === "selection") {
     byId("model").textContent = text;
     byId("deep-model").textContent = data.deepName;
+    byId("ngram").value = data.ngram ?? "auto";
   }
   if (event === "loadingModel") {
     state.busy = true;
@@ -884,11 +926,10 @@ window.spiceReceive = ({event, text, ...data}) => {
     const player = byId("player");
     voiceLevels = speechEnvelope(text);
     player.src = "data:audio/wav;base64," + text;
-    player.hidden = false;
     voicePlaying = true;
     player.play().catch(() => {
       if (!player.paused) return;
-      if (!player.error) byId("notice").textContent = "Press play to hear Spice.";
+      if (!player.error) byId("notice").textContent = "Spice could not start the spoken reply.";
       playbackStopped();
     });
   }
@@ -937,12 +978,14 @@ window.spiceReceive = ({event, text, ...data}) => {
   if (event === "clear") { byId("messages").replaceChildren(); answer = null; reviews.clear(); }
   if (event === "done") {
     state.busy = false;
-    state.phase = state.phase === "speaking" ? "speaking" : "ready";
+    // The native turn can finish while WebKit is still starting playback.
+    if (!voicePlaying) state.phase = "ready";
     if (document.activeElement === byId("stop")) byId("prompt").focus({preventScroll: true});
     updatePreview();
     resumeWake();
   }
-  updateControls();
+  // Streaming tokens don't change control availability or voice state.
+  if (event !== "delta" && event !== "reasoning") updateControls();
 };
 
 function setPage(event) {
@@ -996,6 +1039,7 @@ function submitPrompt(prompt) {
   const source = researchOptions();
   if (!source) return;
   byId("prompt").value = "";
+  delete byId("preview-text").dataset.skipped;
   byId("preview-text").textContent = "";
   updatePreview();
   byId("player").pause();
@@ -1036,6 +1080,7 @@ byId("mic").onclick = () => {
   clearComposerNotice();
   const source = researchOptions();
   if (!source) return;
+  delete byId("preview-text").dataset.skipped;
   byId("preview-text").textContent = "";
   updatePreview();
   byId("player").pause();
@@ -1052,7 +1097,7 @@ byId("stop").onclick = () => post("stop");
 byId("attach").onclick = () => post("attach");
 byId("workspace").onclick = () => post("workspace");
 byId("model").onclick = () => post("model");
-byId("deep-model").onclick = () => post("deepModel");
+byId("deep-model").onclick = () => post("deepModel", {effort: byId("effort").value, research: byId("research").checked});
 byId("deep").onchange = updateControls;
 byId("research").onchange = () => {
   clearComposerNotice();
@@ -1082,7 +1127,8 @@ function updatePreview() {
   const pane = byId("preview-text");
   pane.hidden = !enabled;
   byId("preview-status").textContent = !enabled ? "Preview off" :
-    pane.textContent ? "Reasoning stream complete." : "Waiting for model reasoning.";
+    pane.textContent ? "Reasoning stream complete." :
+    pane.dataset.skipped ? "Everyday skipped thinking for this request." : "Waiting for model reasoning.";
 }
 byId("show-preview").onchange = updatePreview;
 byId("new-chat").onclick = () => {
@@ -1090,6 +1136,7 @@ byId("new-chat").onclick = () => {
   reviews.clear();
   clearNotes();
   byId("messages").replaceChildren();
+  delete byId("preview-text").dataset.skipped;
   byId("preview-text").textContent = "";
   updatePreview();
   clearComposerNotice();
@@ -1109,8 +1156,18 @@ function playbackStopped() {
   updateControls();
   resumeWake();
 }
-byId("player").onended = playbackStopped;
-byId("player").onpause = playbackStopped;
+byId("player").onended = () => {
+  const player = byId("player");
+  if (!player.ended) return;
+  voiceLevels = [];
+  player.removeAttribute("src");
+  player.load();
+  playbackStopped();
+};
+byId("player").onpause = () => {
+  const player = byId("player");
+  if (player.paused && !player.ended) playbackStopped();
+};
 byId("player").onerror = () => {
   showFailure("Spice could not play the spoken reply.");
   playbackStopped();
@@ -1135,3 +1192,5 @@ setPage();
 renderActivity();
 updateControls();
 post("ready");
+
+byId("ngram").onchange = () => post("ngram", {mode: byId("ngram").value});

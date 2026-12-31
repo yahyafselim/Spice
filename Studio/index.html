@@ -3,12 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; media-src data:; connect-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src data:; connect-src 'none'">
   <title>Spice Studio</title>
   <link rel="stylesheet" href="studio.css">
   <script src="studio.js" defer></script>
 </head>
 <body>
+  <div class="ambient-tint" aria-hidden="true"></div>
   <div class="shell">
     <aside class="rail" aria-label="Studio sidebar">
       <a class="logo" href="#overview" aria-label="Spice Studio overview">
@@ -47,12 +48,13 @@
       <div id="overview" class="screen">
         <div class="overview-grid">
           <section class="panel voice">
+            <div class="ambient-tint" aria-hidden="true"></div>
             <header class="section-top"><h2>Voice</h2><span id="voice-status" class="state-pill" aria-live="polite"><span class="dot"></span> Ready</span></header>
             <canvas id="orb" aria-hidden="true"></canvas>
             <div class="voice-controls">
                 <button id="mic" class="action" type="button"><span class="mic-icon" aria-hidden="true"></span><span id="mic-label">Talk to Spice</span></button>
             </div>
-            <audio id="player" controls hidden aria-label="Spice's latest spoken reply"></audio>
+            <audio id="player" hidden></audio>
           </section>
           <section class="panel model-preview">
           <header class="section-top">
@@ -87,7 +89,7 @@
               <label class="turn-toggle"><input type="checkbox" id="deep" aria-controls="effort-control"><span>Deep Thinking</span></label>
               <label class="turn-toggle" id="effort-control" hidden>Effort
                 <select id="effort">
-                  <option value="auto">Auto · High</option>
+                  <option value="auto">Auto · Per turn</option>
                   <option value="direct">Direct · text only</option>
                   <option value="low">Low</option>
                   <option value="medium">Medium</option>
@@ -157,6 +159,16 @@
               <button id="voice-preview" class="quiet" type="button">Preview</button>
             </div>
           <p class="notice" id="voice-help" role="status"></p>
+          <header class="section-top"><h2>Deep Thinking</h2></header>
+          <div class="voice-picker">
+            <label for="ngram">N-gram speculative decoding</label>
+            <select id="ngram" aria-describedby="ngram-help">
+              <option value="auto">Auto</option>
+              <option value="on">Always on</option>
+              <option value="off">Always off</option>
+            </select>
+          </div>
+          <p class="notice" id="ngram-help">Auto enables N-gram for High and Maximum. Effort stays fixed for the turn. Switching N-gram on or off reloads the backend on the next request.</p>
         </section>
       </div>
       <div id="brain" class="screen" hidden>

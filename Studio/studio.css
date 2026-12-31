@@ -21,9 +21,10 @@
   --warm-surface: #442d2a;
   --violet-text: #e3d7ff;
   --violet-surface: #3c3354;
+  --grain: url("grain.svg");
   --voice-glow: color-mix(in srgb, var(--surface), var(--hue) calc(11% + var(--energy) * .38));
-  --ambient: color-mix(in srgb, var(--canvas), var(--hue) var(--energy));
-  --ambient-edge: color-mix(in srgb, var(--canvas), var(--hue) calc(var(--energy) * .54));
+  --ambient: color-mix(in srgb, var(--canvas), #83b4ff var(--energy));
+  --ambient-edge: color-mix(in srgb, var(--canvas), #83b4ff calc(var(--energy) * .54));
   --action-ink: #1b2639;
   --danger: #ffb3ad;
   --space-1: .25rem;
@@ -71,13 +72,39 @@
   :root { --border: var(--control-border); --quiet: var(--text); }
 }
 
+@media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
+  :root { --grain: none; }
+}
+
 * { box-sizing: border-box; }
+/* Fade a prepainted warm gradient over the cool base. Keep text and grain static. */
+body, .voice { isolation: isolate; }
+.ambient-tint {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: .25;
+  background: radial-gradient(ellipse at 76% -12%, #f09e6a36, transparent 67%),
+    radial-gradient(ellipse at 88% 105%, #f09e6a20, transparent 57%);
+}
+.voice .ambient-tint {
+  position: absolute;
+  background: radial-gradient(ellipse at 45% 50%, #f09e6a4a, transparent 76%);
+}
+@media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
+  .ambient-tint { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .voice .state-pill { transition: color .45s ease; }
+}
 body {
   margin: 0;
   color: var(--text);
   font: .875rem/1.55 var(--sans);
-  background: radial-gradient(ellipse at 76% -12%, var(--ambient), transparent 67%),
+  background: var(--grain), radial-gradient(ellipse at 76% -12%, var(--ambient), transparent 67%),
     radial-gradient(ellipse at 88% 105%, var(--ambient-edge), transparent 57%), var(--canvas);
+  background-blend-mode: overlay, normal, normal;
   background-attachment: fixed;
 }
 button, input, textarea, select { font: inherit; }
@@ -171,7 +198,19 @@ h2 { font-size: 1rem; line-height: 1.5; font-weight: 650; }
 .overview-grid { display: grid; min-width: 0; gap: var(--gutter); margin-bottom: var(--gutter); }
 .panel { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 7px 22px #05080f24; }
 .section-top { min-height: 3rem; padding: var(--space-2) var(--space-4); }
-.voice { display: flex; flex-direction: column; overflow: hidden; background: radial-gradient(ellipse at 50% 42%, var(--voice-glow), transparent 66%), var(--surface); }
+.voice {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  /* Keep the paper texture behind the animated orb and the controls. */
+  background: var(--grain),
+    radial-gradient(ellipse at 50% 42%, var(--voice-glow), transparent 66%),
+    radial-gradient(ellipse at 0% 75%, color-mix(in srgb, #f09e6a 8%, transparent), transparent 64%),
+    radial-gradient(ellipse at 100% 25%, color-mix(in srgb, #83b4ff 10%, transparent), transparent 64%),
+    var(--surface);
+  background-blend-mode: overlay, normal, normal, normal;
+}
 .state-pill { color: var(--accent); background: var(--selected); border-radius: 2rem; }
 .voice[data-phase="listening"] .state-pill, .voice[data-phase="wakeListening"] .state-pill { color: var(--good); }
 .voice[data-phase="speaking"] .state-pill { color: var(--warm); }
@@ -219,7 +258,6 @@ h2 { font-size: 1rem; line-height: 1.5; font-weight: 650; }
 .toggle { min-height: 1.75rem; display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: .75rem; line-height: 1.25; cursor: pointer; }
 .toggle input { accent-color: var(--accent); }
 .toggle:has(input:disabled) { opacity: .65; }
-#player { width: calc(100% - 34px); height: 32px; margin: 0 auto 12px; }
 .text-link { font-size: .75rem; color: var(--accent); text-decoration: none; white-space: nowrap; }
 .text-link:hover { text-decoration: underline; }
 .live-activity { padding: 0 var(--space-4) var(--space-2); border-bottom: 1px solid var(--border); }
@@ -413,7 +451,7 @@ h2 { font-size: 1rem; line-height: 1.5; font-weight: 650; }
 .graph-picker { margin-block-start: var(--space-3); font-size: .875rem; }
 #selection-count { margin-inline-end: auto; }
 .graph-links button, #selected-notes button { overflow-wrap: anywhere; max-width: 100%; min-height: 2rem; }
-.graph-links button[aria-pressed=true] { color: var(--action-ink); background: #91edda; border-color: #357d72; }
+.graph-links button[aria-pressed=true] { color: var(--action-ink); background: #ffc184; border-color: #a65b21; }
 .graph-links button[aria-pressed=true]::before { content: "✓ "; }
 
 #context-inspection { padding: var(--space-3); background: var(--inset); color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; border-radius: .75rem; }

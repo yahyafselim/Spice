@@ -274,3 +274,7 @@ struct Workspace: Sendable {
                 process.terminationReason == .exit && process.terminationStatus == 0)
     }
 }
+
+extension Workspace {
+    func auditText(_ path: String) throws -> String { try read(file(path)) }
+}

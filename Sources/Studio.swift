@@ -293,10 +293,10 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
 
     private func reportModels() {
         send("selection", ModelLibrary.everyday.selection?.lastPathComponent ?? "Choose MLX",
-             ["deepName": ModelLibrary.deep.selection?.lastPathComponent ?? "Choose GGUF"])
+             ["ngram": NgramMode.current(defaults).rawValue, "deepName": ModelLibrary.deep.selection?.lastPathComponent ?? "Choose GGUF"])
     }
 
-    private func chooseModel(_ library: ModelLibrary) {
+    private func chooseModel(_ library: ModelLibrary, effort: MuseEffort = .high) {
         let choices = library.choices
         let alert = NSAlert()
         alert.messageText = library.title
@@ -338,7 +338,8 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
             let deep = library == .deep
             send("loadingModel", url.lastPathComponent)
             run {
-                try await self.agent.model.start(url, deep: deep)
+                let ngram = NgramMode.current(self.defaults).enabled(for: effort, deep: deep)
+                try await self.agent.model.start(url, deep: deep, ngram: ngram)
                 self.defaults.set(url.path, forKey: library.key)
                 self.reportModels()
                 self.send("selectMode", "", ["deep": deep])
@@ -431,6 +432,13 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
             if let id = body["id"] as? String { undoTurn(id) }
         case "researchSource":
             if let id = body["id"] as? String, let url = researchLinks[id] { NSWorkspace.shared.open(url) }
+        case "rateLesson":
+            guard let name = body["name"] as? String, let helpful = body["helpful"] as? Bool else { return }
+            do {
+                try vault.rateLesson(name, helpful: helpful)
+                let totals = vault.ratings()[name] ?? [0,0]
+                send("notice", "Lesson feedback saved · \(totals[0]) helpful, \(totals[1]) unhelpful")
+            } catch { send("notice", error.localizedDescription) }
         case "openVault": openPrescienceItem(vault.root)
         case "wake":
             setWakeEnabled(body["enabled"] as? Bool == true)
@@ -472,8 +480,13 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
                     documents.removeAll { $0.id == id }
                     reportAttachments()
                 }
+            case "ngram":
+                if let raw = body["mode"] as? String, let mode = NgramMode(rawValue: raw) {
+                    defaults.set(mode.rawValue, forKey: NgramMode.key)
+                    reportModels()
+                }
             case "model": chooseModel(.everyday)
-            case "deepModel": chooseModel(.deep)
+            case "deepModel": chooseModel(.deep, effort: MuseEffort.resolve(body, research: body["research"] as? Bool == true))
             case "workspace": chooseWorkspace()
             case "reset":
                 agent.reset()
@@ -626,7 +639,6 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
         let preview = options["preview"] as? Bool == true
         let effort = MuseEffort.resolve(options, research: false)
         let weights = try (deep ? ModelLibrary.deep : .everyday).requireSelection()
-        send("model", weights.lastPathComponent, ["deep": deep, "effort": effort.rawValue])
         let turnWorkspace = Workspace(workspace)
         var review = EditReview(workspace: turnWorkspace)
         let answer: String
@@ -641,7 +653,9 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
                     sendReview(id, review, includeDiffs: true)
                 }
             }
-            answer = try await agent.turn(input, workspace: turnWorkspace, weights: weights, deep: deep, effort: effort, preview: preview,
+            answer = try await agent.turn(input, workspace: turnWorkspace, weights: weights, deep: deep, effort: effort,
+                                          adaptive: (options["effort"] as? String ?? "auto") == "auto", preview: preview,
+                                          resolved: { self.send("model", weights.lastPathComponent, ["deep": deep, "effort": $0.rawValue]) },
                                           reasoning: { if preview { self.send("reasoning", $0) } },
                                           delta: { self.send("delta", $0) },
                                           phase: { self.send("turnPhase", $0) },

@@ -17,7 +17,7 @@ mkdir -p "$contents/MacOS" "$contents/Resources/Studio" "$root/build/module-cach
 mkdir -p "$contents/Resources/Skills"
 rsync --recursive --delete "$root/Skills/" "$contents/Resources/Skills/"
 cp "$root/Info.plist" "$contents/"
-cp "$root"/Studio/{index.html,studio.css,studio.js} "$contents/Resources/Studio/"
+cp "$root"/Studio/{index.html,studio.css,studio.js,grain.svg} "$contents/Resources/Studio/"
 cp "$root"/Studio/{document.py,voice.py,spoken_reply.py,research.py,search_service.py,Spice.icns} "$contents/Resources/"
 xcrun swiftc -O -parse-as-library -target arm64-apple-macos14.0 \
     -module-cache-path "$root/build/module-cache" \

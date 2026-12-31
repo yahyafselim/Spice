@@ -4,6 +4,32 @@ import AppKit
 enum Entry {
     @MainActor static func main() {
         let args = CommandLine.arguments
+        if args.count >= 2 && args[1] == "--tune-everyday" {
+            Task { @MainActor in
+                do {
+                    guard args.count <= 3 else { throw SpiceError("Usage: Spice --tune-everyday [MLX-folder]") }
+                    let weights = try args.count == 3 ? URL(fileURLWithPath: args[2], isDirectory: true) : ModelLibrary.everyday.requireSelection()
+                    try await EverydayInference.calibrate(weights)
+                    exit(0)
+                } catch {
+                    FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+                    exit(1)
+                }
+            }
+            RunLoop.main.run()
+            return
+        }
+        if args.count >= 2 && args[1] == "--tune-metal" {
+            do {
+                guard args.count <= 3 else { throw SpiceError("Usage: Spice --tune-metal [model.gguf]") }
+                let weights = try args.count == 3 ? URL(fileURLWithPath: args[2]) : ModelLibrary.deep.requireSelection()
+                try MetalTuning.tune(weights)
+                return
+            } catch {
+                FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+                exit(1)
+            }
+        }
         if args.count == 3 && args[1] == "--check-tools" {
             do {
                 let workspace = Workspace(URL(fileURLWithPath: args[2]))

@@ -24,7 +24,9 @@ struct RequestContext {
         if edited {
             versions[path, default: 0] += 1
             for (i, prior) in results where expired[i] == nil {
-                if prior.path == path && ["read_file", "run_python"].contains(prior.name) {
+                if prior.name == "audit_ui" && (path.hasSuffix(".css") || prior.path == path) {
+                    expired[i] = "Layout changed since audit"
+                } else if prior.path == path && ["read_file", "run_python"].contains(prior.name) {
                     expired[i] = "\(prior.name) \(path) · superseded by edit \(versions[path]!)"
                 } else if ["list_files", "search_workspace"].contains(prior.name) {
                     expired[i] = "\(prior.name) · workspace changed"
@@ -38,7 +40,7 @@ struct RequestContext {
             }
             latest[key] = index
         }
-        if name == "memory", succeeded, ["replace", "append"].contains(arguments["action"] ?? "") {
+        if name == "memory", succeeded, ["replace", "append", "design"].contains(arguments["action"] ?? "") {
             for (i, previous) in results where previous.name == "memory" {
                 expired[i] = "Memory lookup · vault changed"
             }
