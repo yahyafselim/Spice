@@ -2,6 +2,33 @@ import Foundation
 
 @main enum InferenceChecks {
     @MainActor static func main() throws {
+        var budget = TurnBudget()
+        for step in 0..<TurnBudget.calls {
+            precondition(budget.pause == nil)
+            budget.record(key: "read", result: "version \(step)", failed: false)
+        }
+        precondition(budget.pause != nil)
+        for length in 1...6 {
+            var cycle = TurnBudget()
+            for i in 0..<(length * 3) {
+                precondition(cycle.pause == nil)
+                cycle.record(key: "read \(i % length)", result: "unchanged", failed: false)
+            }
+            precondition(cycle.pause != nil)
+        }
+        var errors = TurnBudget()
+        for i in 1...4 { errors.record(key: "bad \(i)", result: "error", failed: true) }
+        precondition(errors.pause != nil)
+        let agent = CodingAgent()
+        let task = "Build a site " + String(repeating: "x", count: 2000) + " and verify the footer"
+        let report = agent.pauseTurn(task, progress: ["edit_file site/index.html · completed"], checks: ["test.py":"Untested"])
+        let history = agent.recentMessages()
+        precondition(history.count == 2 && report.contains("continue"))
+        precondition((history[0]["content"] as? String)?.hasSuffix("verify the footer") == true)
+        let handoff = history[1]["content"] as! String
+        precondition(handoff.contains("site/index.html") && handoff.contains("Untested"))
+        agent.reset()
+        precondition(agent.recentMessages().isEmpty)
         let routes: [(String, MuseEffort)] = [
             ("Fix a typo", .low), ("Implement a parser", .medium),
             ("Debug a race condition", .high), ("Redesign the architecture", .xhigh)
@@ -33,6 +60,30 @@ import Foundation
         let suite = "SpiceInferenceTests-" + UUID().uuidString
         let prefs = UserDefaults(suiteName: suite)!
         defer { prefs.removePersistentDomain(forName: suite) }
+        for deep in [false,true] {
+            precondition(ContextMode.current(deep: deep, defaults: prefs) == .balanced)
+            for mode in ContextMode.allCases {
+                prefs.set(mode.rawValue, forKey: ContextMode.key(deep: deep))
+                let saved = ContextMode.current(deep: deep, defaults: prefs)
+                precondition(saved == (deep && mode == .maximum ? .extended : mode))
+                for gib in [8,16,24,64] {
+                    for pressure: Int32 in [0,1,2,4] {
+                        let resolved = saved.resolve(deep: deep, gib: gib, pressure: pressure)
+                        precondition(!deep || resolved.tokens <= 49_152)
+                        if mode == .auto && pressure >= 2 { precondition(resolved == .efficient) }
+                    }
+                }
+            }
+        }
+        precondition(ContextMode.current(deep: false, defaults: prefs) == .maximum)
+        precondition(ContextWindow.maximum.capped(deep: true) == .extended)
+        precondition(ContextMode.auto.resolve(deep: true, gib: 16, pressure: 1) == .balanced)
+        precondition(ContextMode.auto.resolve(deep: false, gib: 16, pressure: 1) == .extended)
+        precondition(ContextWindow.balanced.inputLimit(toolReasoning: true) == 24576)
+        precondition(ContextWindow.balanced.inputLimit(toolReasoning: false) == 28672)
+        precondition(ContextWindow.balanced.historyBytes == 48000)
+        precondition(ContextWindow.balanced.recentCount == 24)
+        precondition(ContextWindow.balanced.messageBytes == 2000)
         precondition(NgramMode.current(prefs) == .auto)
         for mode in [NgramMode.auto, .on, .off] {
             prefs.set(mode.rawValue, forKey: NgramMode.key)

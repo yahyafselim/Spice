@@ -79,7 +79,7 @@
           <form id="composer" novalidate>
             <details id="context-details" hidden>
               <summary id="context-caption">Last request context</summary>
-              <meter id="context-meter" min="0" max="16384" value="0" aria-label="Estimated GGUF input context" hidden></meter>
+              <meter id="context-meter" min="0" max="32768" value="0" aria-label="Estimated model input context" hidden></meter>
               <p id="context-skills" hidden></p>
               <div id="context-inspection" hidden></div>
               <pre id="context-summary"></pre>
@@ -121,7 +121,7 @@
             <div id="selected-notes" aria-label="Selected Prescience notes" role="group" hidden></div>
             <div id="attachments" aria-label="Attached files" role="group" hidden></div>
             <label for="prompt" id="prompt-label">Message</label>
-            <textarea id="prompt" placeholder="Message Spice…" rows="2" maxlength="14000"></textarea>
+            <textarea id="prompt" placeholder="Message Spice…" rows="2" maxlength="28000"></textarea>
             <p id="notice" class="notice" role="status"></p>
             <div class="composer-actions">
               <button id="attach" type="button" class="quiet">Attach files…</button>
@@ -159,6 +159,29 @@
               <button id="voice-preview" class="quiet" type="button">Preview</button>
             </div>
           <p class="notice" id="voice-help" role="status"></p>
+          <header class="section-top"><h2>Context window</h2></header>
+          <div class="voice-picker">
+            <label for="everyday-context">Everyday</label>
+            <select id="everyday-context" aria-describedby="context-help">
+              <option value="auto">Auto</option>
+              <option value="efficient">Efficient · 16K</option>
+              <option value="balanced" selected>Balanced · 32K</option>
+              <option value="extended">Extended · 48K</option>
+              <option value="maximum">Maximum · 64K</option>
+            </select>
+            <output for="everyday-context" id="everyday-capacity">32K</output>
+          </div>
+          <div class="voice-picker">
+            <label for="deep-context">Deep Thinking</label>
+            <select id="deep-context" aria-describedby="context-help">
+              <option value="auto">Auto</option>
+              <option value="efficient">Efficient · 16K</option>
+              <option value="balanced" selected>Balanced · 32K</option>
+              <option value="extended">Extended · 48K</option>
+            </select>
+            <output for="deep-context" id="deep-capacity">32K</output>
+          </div>
+          <p class="notice" id="context-help">Auto uses Mac memory and pressure at the start of each request. Deep Thinking stops at 48K. Changing the effective size reloads the model on the next request.</p>
           <header class="section-top"><h2>Deep Thinking</h2></header>
           <div class="voice-picker">
             <label for="ngram">N-gram speculative decoding</label>
@@ -176,7 +199,7 @@
           <header class="section-top"><h2>Prescience</h2><div class="graph-actions"><span id="graph-count"></span><button type="button" class="quiet" id="refresh-vault">Refresh</button><button type="button" class="quiet" id="open-vault">Open vault</button><button type="button" class="quiet" id="reset-graph">Reset view</button></div></header>
           <div class="graph-body"><p id="graph-access" role="status" hidden></p><canvas id="graph-canvas" tabindex="0" aria-label="Three-dimensional note graph centered on SOUL. Click nodes to select. Drag or use arrow keys to rotate."></canvas>
             <div class="graph-picker">
-              <span id="selection-count" role="status">Select up to four notes for your next message.</span>
+              <span id="selection-count" role="status">Select notes for your next message · 32 KiB combined</span>
               <button type="button" class="quiet" id="clear-notes">Clear selection</button>
               <a class="text-link" href="#overview">Return to chat ↗</a>
             </div>

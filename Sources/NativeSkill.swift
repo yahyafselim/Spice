@@ -35,18 +35,44 @@ struct NativeSkill {
         let matches = all(in: root).compactMap { skill -> (NativeSkill, Int)? in
                 let phrases = skill.triggers.filter { text.contains(" " + $0 + " ") }
                 guard !phrases.isEmpty else { return nil }
-                let weight = phrases.reduce(0) { $0 + $1.split(separator: " ").count }
+                // Specific implementation requests should survive generic matches
+                // like "implement" and "build a website" when space is tight.
+                let priority: Int
+                switch skill.id {
+                case "liquid-glass", "accessibility", "design-engineering", "motion-design", "ui-audit":
+                    priority = 2
+                case "ui-design", "design-references":
+                    priority = 1
+                default:
+                    priority = 0
+                }
+                let specificity = phrases.map { $0.split(separator: " ").count }.max() ?? 0
+                let weight = priority * 10 + min(9, specificity + phrases.count)
                 return (skill, weight)
             }
         return matches.sorted {
             $0.1 == $1.1 ? $0.0.id < $1.0.id : $0.1 > $1.1
-        }.prefix(2).map { $0.0 }
+        }.map { $0.0 }
+    }
+
+    private static let introduction = "\n\nApply these local workflow guides where relevant. Follow the user's request and the app's existing safeguards. Tool access remains governed by the app.\n"
+    private var section: String { "\n## \(name)\n\(instructions)" }
+
+    // Never truncate a recipe. A shorter, lower-ranked guide can still fit.
+    static func pack(_ ranked: [NativeSkill], bytes: Int) -> [NativeSkill] {
+        guard bytes > introduction.utf8.count else { return [] }
+        var remaining = bytes - introduction.utf8.count + 1 // No separator before the first section.
+        return ranked.filter { skill in
+            let cost = skill.section.utf8.count + 1
+            guard cost <= remaining else { return false }
+            remaining -= cost
+            return true
+        }
     }
 
     static func instructions(for skills: [NativeSkill]) -> String {
         guard !skills.isEmpty else { return "" }
-        return "\n\nApply these local workflow guides where relevant. Follow the user's request and the app's existing safeguards. Tool access remains governed by the app.\n"
-            + skills.map { "\n## \($0.name)\n\($0.instructions)" }.joined(separator: "\n")
+        return introduction + skills.map(\.section).joined(separator: "\n")
     }
 
     private static func read(_ directory: URL) -> NativeSkill? {

@@ -59,16 +59,33 @@ Select **Deep Thinking → Effort → Direct · text only** for rewriting, summa
 | Area | What Spice does |
 | --- | --- |
 | Everyday | Streams replies and reuses matching prompt prefixes through a RAM-only oMLX cache (512 MB by default). Disk write-through is disabled. Spice requests one concurrent inference and an 8 GB memory guard. With **Show preview** enabled, the request determines the thinking budget on compatible models. |
-| Deep Thinking | Requests full GPU offload, Flash Attention, Q8_0 key and value caches, one inference slot and a 16,384-token context. Use a compatible llama.cpp build and GGUF. |
-| Model switching | Reuses the running backend for the same model. When switching, Spice waits asynchronously for the old process to exit. **Load now** moves backend startup ahead of the next request. |
-| Context | Keeps recent complete turns within a 24,000-byte serialized history budget, summarizes older context with excerpts and shortens repetitive tool output. Deep Thinking also limits imported history to the last 12 messages and up to 1,000 characters per retained message. |
-| Workspace and Research | Searches files and reads pages of up to 4,000 characters. Research starts local search on demand, fetches up to four sources concurrently and selects relevant excerpts for the model. |
+| Deep Thinking | Requests full GPU offload, Flash Attention, Q8_0 key and value caches, one inference slot and a 32,768-token context by default. Use a compatible llama.cpp build and GGUF. |
+| Model switching | Reuses a running backend when the model, context size and N-gram mode match. When switching, Spice waits asynchronously for the old process to exit. **Load now** moves backend startup ahead of the next request. |
+| Context | Keeps recent complete turns within a 48,000-byte serialized history budget at Balanced, summarizes older context with excerpts and shortens repetitive tool output. Deep Thinking also limits imported history to the last 24 messages and roughly 2,000 UTF-8 bytes at Balanced per retained message, preserving both ends of long messages. |
+| Workspace and Research | Searches files and reads pages of up to 8,000 characters at Balanced. Research starts local search on demand, fetches up to four sources concurrently and selects relevant excerpts for the model. |
 | Voice | Loads Whisper and Kokoro on demand and reuses them in a local worker that exits after 25 idle seconds. |
 | Studio | Fades the background and voice panel with the orb’s blue-to-amber cycle. The orb targets 30 fps at rest and up to 60 fps during playback. It skips offscreen drawing and uses still frames under Reduce Motion. |
 
 For repeated requests, keep the same model loaded. **New chat** clears chat history. Restart Spice to clear its running inference backend. To compare Everyday caching, quit Spice, launch once normally and once with `SPICE_NO_PROMPT_CACHE=1 build/Spice.app/Contents/MacOS/Spice`, quitting between runs. Repeat the same sequence of prompts in each run. Compare the first request separately from later requests in **Activity → Timings**.
 
 ## Inference controls
+
+**Settings → Context window** saves independent choices for Everyday and Deep Thinking. Balanced is the default for both. The size stays fixed through tool calls and automatic continuations. Changing the effective size restarts the backend on the next request. The context meter includes input for the last request. The model also needs room for generated output.
+
+| Preset | Context tokens | Selected notes | Attachment characters | History bytes | File page characters |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Efficient | 16,384 | 16 KiB | 8,000 | 24,000 | 4,000 |
+| Balanced | 32,768 | 32 KiB | 16,000 | 48,000 | 8,000 |
+| Extended | 49,152 | 48 KiB | 24,000 | 72,000 | 12,000 |
+| Maximum (Everyday only) | 65,536 | 64 KiB | 32,000 | 96,000 | 16,000 |
+
+Auto chooses once per request using installed memory and the macOS memory pressure level. With normal pressure on a 16 GiB Mac it chooses Extended for Everyday and Balanced for Deep Thinking. At 24 GiB or more it chooses each mode’s highest preset. Warning or critical pressure selects Efficient. If the pressure reading is unavailable, Auto defaults to Balanced or Efficient on smaller machines. These estimates cannot guarantee enough memory for every model. Deep Thinking always caps at 48K. Choose a smaller preset if the Mac becomes sluggish.
+
+The prompt allowance, conversation summary, general recall, Research excerpts and compaction thresholds scale with the window. Each allowance is an upper bound within the combined context. File size limits, note storage pages, generation limits, tool loop safeguards and the oMLX memory guard stay unchanged.
+
+Spice automatically continues after 12 model rounds and records each extension in Activity. A round can request several tools. Each turn allows up to 48 rounds or 96 model-requested tool calls. Spice also pauses after four consecutive tool failures or three identical repetitions of a sequence of one to six tool requests and results. You can stop the turn at any time.
+
+When the context fills during extended work, Spice condenses earlier tool activity. At a safety stop, it saves the request and a short progress report in the current conversation. Review the recent steps and Python checks, then give new guidance or send **continue** for a fresh budget. Reattach any reference files still needed. New chat, switching workspaces or quitting clears this conversation.
 
 - **Auto · Per turn** chooses effort once from the chat request and matched skills before loading Deep Thinking. Simple edits can use Low, implementation Medium, debugging High and architecture work Maximum. The choice stays fixed through tool calls, failed checks and retries to preserve the prompt cache. Research Auto uses Medium. Manual choices stay fixed, and Direct remains an explicit text-only choice.
 - **Tool selection** uses smaller tool lists for focused workspace, memory and text tasks. The model can request the full list with `expand_tools`. Mixed or ambiguous requests can start with all tools. Research keeps its separate read-only pipeline.
@@ -88,7 +105,7 @@ To tune the prompt cache, quit Studio and run `build/Spice.app/Contents/MacOS/Sp
 
 Calibration runs only when explicitly requested. Quit Studio first to free memory. Run `build/Spice.app/Contents/MacOS/Spice --tune-metal` for the selected GGUF or append a local GGUF path. It requires `llama-bench` beside `llama-server`. No downloads are needed.
 
-The command compares a small set of batch sizes, microbatch sizes, thread counts, KV cache types and Flash Attention settings. It ranks configurations by estimated time for 512 input and 128 output tokens using three repetitions. The 16,384-token server window stays fixed. This measures throughput only. Lower precision caches can affect quality, and memory use on longer tasks can vary.
+The command compares a small set of batch sizes, microbatch sizes, thread counts, KV cache types and Flash Attention settings. It ranks configurations by estimated time for 512 input and 128 output tokens using three repetitions. Calibration leaves the Studio context settings unchanged. This measures throughput only. Lower precision caches can affect quality, and memory use on longer tasks can vary.
 
 The winner is saved under `~/Library/Application Support/Spice/Tuning/` (or `$SPICE_LOG_DIR/Tuning/`) for the hardware, OS, model and server version. Remove the profile and restart Spice to restore defaults. Normal startup never runs calibration.
 
@@ -100,30 +117,32 @@ Spice displays prompt processing, cache use, generated tokens and generation spe
 
 ## Local attachments
 
-Use **Attach files…** to select up to four local files (25 MB each) for the next successful typed or spoken request. Click a file name to remove it. Spice reads a snapshot when you attach it. Reattach a changed file to refresh it. **New chat** clears pending files.
+Use **Attach files…** to select local files (25 MB each, 8 MB combined extracted text and filenames) for the next successful typed or spoken request. Click a file name to remove it. Spice reads a snapshot when you attach it. Reattach a changed file to refresh it. **New chat** clears pending files.
 
 - Text PDFs use macOS PDFKit. Scanned pages need OCR first. Plain text, Markdown, CSV, JSON and source files use UTF-8.
 - DOCX, PPTX, XLSX, EPUB and HTML use a local Python 3 worker with network and file writes disabled. Office extraction reads text and stored cell values. It skips images and does not run macros or recalculate formulas. Expanded archives are limited to 48 MB.
-- Spice considers up to 500,000 extracted characters per file and shares an 8,000-character context budget across attachments. Mention a heading, page or distinctive term to guide longer document searches. Expand **Local attachment excerpts** in the chat to see the text used.
+- Spice considers up to 500,000 extracted characters per file and shares a 16,000-character excerpt budget across attachments at Balanced. Mention a heading, page or distinctive term to guide longer document searches. Expand **Local attachment excerpts** in the chat to see the text used.
 - Files stay outside Prescience. Research uses the public query field for retrieval and adds local excerpts during answer generation. Answers can quote excerpts and remain in chat history.
 
 ## Workspace and memory
 
 Workspace tools can search, read, write, and edit files, and run Python in a sandbox. New projects typically get their own folder inside the selected workspace. The conversation shows per-turn diffs and check output. **Undo this turn** restores eligible files during the current chat and skips files that changed afterward.
 
-Prescience is a local Markdown vault. Spice reads `SOUL.md` and `Safeguards.md`, applies preferences, and retrieves related notes. In **Second brain**, select up to four nodes from the graph or list for the next message (16 KB combined, including linked sections). Remove selections above the message box. Research adds selected notes locally after public retrieval. **Open vault** opens Obsidian if installed or Finder otherwise. Edit the two directive notes in the vault. Running setup again preserves the existing files.
+Prescience is a local Markdown vault. Spice reads `SOUL.md` and `Safeguards.md`, applies preferences, and retrieves related notes. In **Second brain**, select notes from the graph or list for the next message. The size indicator includes linked sections, counts overlapping notes once and allows 32 KiB combined at Balanced. Remove selections above the message box. Research adds selected notes locally after public retrieval. **Open vault** opens Obsidian if installed or Finder otherwise. Edit the two directive notes in the vault. Running setup again preserves the existing files.
 
 Spice carries requests, replies and brief tool outcomes into later turns. Raw tool results, attachment excerpts and automatic note recalls expire after the turn. Attach a document again if a follow-up needs its original text. Spice filters duplicate automatic recalls and checks previously read file pages for changes before the next model call. Editing a file marks older reads and checks as historical. Spice keeps them in chronological order so the local model can reuse its cached prompt. External changes to an active file page and invalidated memory lookups trigger immediate removal. Asking for exact output keeps Python results available during the turn.
 
-When input exceeds 12,288 tokens for tool-enabled Deep Thinking or 14,336 for Everyday and Direct, Spice releases historical results in a batch. It then condenses older turns and releases older successful lookups as needed, aiming for 2,048 tokens below the trigger. Released messages stay out for the rest of the turn. Open **Last request context** to inspect retained tools, released context, earlier excerpts and estimated savings. Deep Thinking counts the rendered prompt when the local server supports it. A tilde marks estimates. A smaller prompt can still take longer if changing its beginning reduces cache reuse. **New chat** clears the excerpts.
+At Balanced, when input exceeds 24,576 tokens for tool-enabled Deep Thinking or 28,672 for Everyday and Direct, Spice releases historical results in a batch. It then condenses older turns and releases older successful lookups as needed, aiming for 4,096 tokens below the trigger at Balanced. Released messages stay out for the rest of the turn. Open **Last request context** to inspect retained tools, released context, earlier excerpts and estimated savings. Deep Thinking and larger Everyday requests use local token counts when supported. A tilde marks estimates. A smaller prompt can still take longer if changing its beginning reduces cache reuse. **New chat** clears the excerpts.
 
 Spice shortens repetitive Python logs and large directory listings before sending them to the model. Edit Review retains Python output up to the workspace runner’s capture limit. Ask for exact output to bypass summarization. Python check results identify failed, passed, and untested files. A failed check can propose a lesson. **Remember** saves the proposed text to a separate linked note in `Prescience/Lessons/`.
 
 ### Offline recall and history
 
-Spice indexes eligible Markdown in `Prescience/.search/vault.sqlite` using the system SQLite FTS5 library. It checks file metadata on recall, updates changed notes and falls back to scanning Markdown if indexing fails. Quit Spice and remove only `.search` to rebuild the cache on the next search. Ranking uses keyword rarity, local synonyms, available macOS English word vectors and Wiki links. Automatic recall skips selected sources and preferences before choosing four unique excerpts, up to two per note.
+Spice indexes eligible Markdown in `Prescience/.search/vault.sqlite` using the system SQLite FTS5 library. It checks file metadata on recall, updates changed notes and falls back to scanning Markdown if indexing fails. Quit Spice and remove only `.search` to rebuild the cache on the next search. Ranking uses keyword rarity, local synonyms, available macOS English word vectors and Wiki links. Automatic recall skips selected sources and preferences. UI requests prioritize workspace design preferences, the Professional UI Design Specification and notes in UI or UI Design. Other explicitly named topic folders can also be matched. Spice ranks branch notes by relevance and fills the remaining context with whole notes or excerpts, then adds up to 8 KiB of general matches at Balanced. The automatic budget accounts for selected notes, attachments, history, tools, skills and reply space. Deep Thinking checks the model’s token count when available. Automatic references can shrink as tool results accumulate. Expand **Prescience used this turn** to review the initial references.
 
 Write simple facts on separate lines, such as “Atlas uses Whisper” and “Whisper depends on Python”. Spice extracts relationships from these sentences and can include a second connection in either direction. A “Related via” excerpt identifies the source of the first link. Verify the connection before relying on it. This works with short English sentences for dependencies, tools, preferences, authors, requests, failures and fixes.
+
+After a chat turn writes files inside a workspace subfolder, Spice updates one latest edits line per top-level folder in Projects.md. It records changed paths and available check results, including partial work on interrupted turns. This does not scan existing folders or track loose files in the workspace root. Handwritten notes stay separate.
 
 Ask “What did the Projects note say on 2026-12-01?” in a tool-enabled chat. The memory tool's `history` action takes a note path and an optional `asOf` date (end of UTC day), timestamp or revision ID. Versions begin when Spice first observes a note. External edits between scans may be missed. Revisions record when Spice saw the text, which can differ from when a fact became true.
 
@@ -139,9 +158,9 @@ Spice starts a linked continuation when appending would take a note over 4,000 U
 
 ## Native skills
 
-Spice ships local workflows for coding, UI design, research, debugging, writing, and document analysis. In chat it selects up to two by matching whole words and phrases in the request. Research mode uses its own workflow. Expand **Last request context** to see which skills were included.
+Spice ships local workflows for coding, UI design, research, debugging, writing, and document analysis. Chat ranks whole-word and phrase matches and fits complete skills into the remaining context after accounting for the prompt, attachments, history, tool definitions and reserved space for tools and replies. Smaller guides can fit when a longer one cannot. Automatic note recall uses the remaining room. The selection stays fixed during tool calls. Research mode uses its own workflow. Expand **Last request context** to see which skills were included.
 
-Design workflows cover critique, accessibility, component behavior, motion and local reference patterns. Ask Spice to remember a confirmed design choice for this workspace. The memory action `design` stores it in a Markdown note keyed by the workspace path. Moving a project changes that key. Global preferences still apply across workspaces.
+UI skills include offline HTML, CSS and JavaScript examples adapted from the references linked in Prescience’s UI Design notes. Specific requests such as “animated counter”, “modal dialog”, “drag and drop” and “glassmorphism” take priority over broad website prompts. The examples use native browser APIs and require no package downloads. Design workflows cover critique, accessibility, component behavior, motion and local reference patterns. Ask Spice to remember a confirmed design choice for this workspace. The memory action `design` stores it in a Markdown note keyed by the workspace path. Moving a project changes that key. Global preferences still apply across workspaces.
 
 Spice checks static HTML in a temporary WebKit view at 390 and 1280 pixels. The `audit_ui` tool reports possible overflow, clipping, missing labels, small buttons and low contrast on simple backgrounds. The agent receives the findings for correction and retesting. Open **Workspace changes and checks** for reports. Automatic checks are limited to four per turn and look for edited HTML or a sibling index.html after CSS edits. Ask for a specific HTML path to check another entry point. The renderer uses inline styles and up to eight relative CSS files within workspace file limits. Page scripts, images, external resources and live interactions are excluded. A clean report covers only the measured conditions.
 

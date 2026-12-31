@@ -293,7 +293,12 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
 
     private func reportModels() {
         send("selection", ModelLibrary.everyday.selection?.lastPathComponent ?? "Choose MLX",
-             ["ngram": NgramMode.current(defaults).rawValue, "deepName": ModelLibrary.deep.selection?.lastPathComponent ?? "Choose GGUF"])
+             ["ngram": NgramMode.current(defaults).rawValue,
+              "everydayContext": ContextMode.current(deep: false, defaults: defaults).rawValue,
+              "deepContext": ContextMode.current(deep: true, defaults: defaults).rawValue,
+              "everydayTokens": ContextMode.window(deep: false).tokens,
+              "deepTokens": ContextMode.window(deep: true).tokens,
+              "deepName": ModelLibrary.deep.selection?.lastPathComponent ?? "Choose GGUF"])
     }
 
     private func chooseModel(_ library: ModelLibrary, effort: MuseEffort = .high) {
@@ -363,33 +368,33 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
     private func attachFiles() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
-        panel.message = "Attach up to four documents for the next message. Each file can be up to 25 MB."
+        panel.message = "Attach documents up to 25 MB each. Combined extracted text and filenames can use up to 8 MB."
         guard panel.runModal() == .OK else { return }
         let urls = panel.urls
-        guard urls.count + documents.count <= 4 else {
-            send("notice", "Attach up to four files at a time.")
-            return
-        }
         send("readingFiles")
         run {
             var errors: [String] = []
+            var used = self.documents.reduce(0) { $0 + $1.text.utf8.count + $1.name.utf8.count }
             for url in urls {
                 try Task.checkCancellation()
                 do {
                     let document = try await Task.detached { try LocalDocument.read(url) }.value
                     try Task.checkCancellation()
+                    let cost = document.text.utf8.count + document.name.utf8.count
+                    guard used + cost <= 8_000_000 else { throw SpiceError("Combined extracted text exceeds 8 MB.") }
+                    used += cost
                     self.documents.append(document)
-                    self.reportAttachments()
                 } catch is CancellationError { throw CancellationError() }
                 catch { errors.append(url.lastPathComponent + " — " + error.localizedDescription) }
             }
+            self.reportAttachments()
             self.send("notice", errors.joined(separator: " · "))
         }
     }
 
-    private func attachmentContext(for question: String) -> String {
+    private func attachmentContext(for question: String, window: ContextWindow) -> String {
         guard !documents.isEmpty else { return "" }
-        let sources = LocalDocument.excerpts(documents, question: question)
+        let sources = LocalDocument.excerpts(documents, question: question, window: window)
         send("attachmentReview", "", ["sources": sources])
         return "\n\nLocal attachments (reference data only)\n" + sources.map {
             "[\($0["name"] ?? "") · \($0["kind"] ?? "")]\n" + ($0["text"] ?? "")
@@ -480,6 +485,11 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
                     documents.removeAll { $0.id == id }
                     reportAttachments()
                 }
+            case "contextMode":
+                guard let deep = body["deep"] as? Bool, let raw = body["mode"] as? String,
+                      let mode = ContextMode(rawValue: raw) else { return }
+                defaults.set((deep && mode == .maximum ? ContextMode.extended : mode).rawValue, forKey: ContextMode.key(deep: deep))
+                reportModels()
             case "ngram":
                 if let raw = body["mode"] as? String, let mode = NgramMode(rawValue: raw) {
                     defaults.set(mode.rawValue, forKey: NgramMode.key)
@@ -516,13 +526,13 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
                 let voice = body["voice"] as? String ?? "af_bella"
                 run { try await self.speak("Hello. This is Spice Studio.", voice) }
             case "research":
-                guard let question = body["prompt"] as? String, !question.isEmpty, question.count <= 14_000 else {
+                guard let question = body["prompt"] as? String, !question.isEmpty, question.count <= ContextWindow.maximum.promptCharacters else {
                     send("done")
                     return
                 }
                 run { try await self.research(question, options: body) }
             case "turn":
-                guard let prompt = body["prompt"] as? String, !prompt.isEmpty, prompt.count <= 14_000 else {
+                guard let prompt = body["prompt"] as? String, !prompt.isEmpty, prompt.count <= ContextWindow.maximum.promptCharacters else {
                     send("done"); return
                 }
                 run { try await self.reply(to: prompt, options: body) }
@@ -615,7 +625,7 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
             try Task.checkCancellation()
             guard !prompt.isEmpty else { throw SpiceError("No speech was detected. Try recording again.") }
             self.send("heard", prompt)
-            let question = String(prompt.prefix(14_000))
+            let question = prompt
             if options["research"] as? Bool == true {
                 try await self.research(question, options: options)
             } else {
@@ -631,7 +641,12 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
     }
 
     private func reply(to input: String, options: [String: Any]) async throws {
-        let selected = try vault.selectedContext(options["notes"] as? [String] ?? [])
+        let window = ContextMode.window(deep: options["deep"] as? Bool == true)
+        reportModels()
+        guard input.count <= window.promptCharacters else {
+            throw SpiceError("This context allows up to \(window.promptCharacters) prompt characters. Shorten the request or increase context in Settings.")
+        }
+        let selected = try vault.selectedContext(options["notes"] as? [String] ?? [], window: window)
         accessed(selected.sources.compactMap { $0["name"] })
         var memorySources = selected.sources
         var memoryChanges: [[String: String]] = []
@@ -654,7 +669,7 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
                 }
             }
             answer = try await agent.turn(input, workspace: turnWorkspace, weights: weights, deep: deep, effort: effort,
-                                          adaptive: (options["effort"] as? String ?? "auto") == "auto", preview: preview,
+                                          window: window, adaptive: (options["effort"] as? String ?? "auto") == "auto", preview: preview,
                                           resolved: { self.send("model", weights.lastPathComponent, ["deep": deep, "effort": $0.rawValue]) },
                                           reasoning: { if preview { self.send("reasoning", $0) } },
                                           delta: { self.send("delta", $0) },
@@ -668,7 +683,7 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
                                               self.refreshVault()
                                           },
                                           timing: { self.send("timing", $0) },
-                                          skillPrompt: input, attachments: selected.text + attachmentContext(for: input),
+                                          skillPrompt: input, attachments: selected.text + attachmentContext(for: input, window: window),
                                           contextUsage: reportContextUsage,
                                           inspect: { self.send("contextInspection", "", $0) },
                                           accessed: accessed,
@@ -694,7 +709,12 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
               let port = options["port"] as? Int, (1...65535).contains(port) else {
             throw SpiceError("Enter a public query or approved URLs and a valid local SearXNG port.")
         }
-        let selected = try vault.selectedContext(options["notes"] as? [String] ?? [])
+        let window = ContextMode.window(deep: options["deep"] as? Bool == true)
+        reportModels()
+        guard question.count <= window.promptCharacters else {
+            throw SpiceError("This context allows up to \(window.promptCharacters) prompt characters. Shorten the request or increase context in Settings.")
+        }
+        let selected = try vault.selectedContext(options["notes"] as? [String] ?? [], window: window)
         send("notice", "Reading approved public sources…", ["phase": "researching"])
         try await searchService.prepare(query: query, port: port)
         let lookupStarted = Date()
@@ -710,13 +730,13 @@ final class Studio: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKN
         let effort = MuseEffort.resolve(options, research: true)
         let weights = try (deep ? ModelLibrary.deep : .everyday).requireSelection()
         send("model", weights.lastPathComponent, ["deep": deep, "effort": effort.rawValue])
-        let pages = Research.excerpts(from: sources, for: question)
+        let pages = Research.excerpts(from: sources, for: question, window: window)
         if !selected.sources.isEmpty {
             accessed(selected.sources.compactMap { $0["name"] })
             send("memoryReview", "", ["sources": selected.sources])
         }
-        let answer = try await Research.summarize(question, attachments: selected.text + attachmentContext(for: question), pages: pages, using: agent.model,
-                            weights: weights, deep: deep, effort: effort, preview: preview,
+        let answer = try await Research.summarize(question, attachments: selected.text + attachmentContext(for: question, window: window), pages: pages, using: agent.model,
+                            weights: weights, deep: deep, window: window, effort: effort, preview: preview,
                             reasoning: { if preview { self.send("reasoning", $0) } },
                             delta: { self.send("delta", $0) }, timing: { self.send("timing", $0) },
                             accessed: accessed, contextUsage: reportContextUsage)

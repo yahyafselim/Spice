@@ -84,6 +84,29 @@ import WebKit
       }
       return parts.join(' > ');
     }
+    // Report matching author declarations in source order. Computed style
+    // remains authoritative when specificity, inheritance or layers differ.
+    function colorRules(el) {
+      const matches=[];
+      function collect(rules, scope='') {
+        for (const rule of rules) {
+          if (rule instanceof CSSMediaRule) {
+            if (matchMedia(rule.conditionText).matches) collect(rule.cssRules,rule.conditionText);
+          } else if (rule instanceof CSSSupportsRule) {
+            if (CSS.supports(rule.conditionText)) collect(rule.cssRules,scope);
+          } else if (rule instanceof CSSStyleRule && rule.style.color) {
+            try {
+              if (el.matches(rule.selectorText)) matches.push((scope ? scope+' ' : '')+rule.selectorText+' → '+rule.style.color+(rule.style.getPropertyPriority('color')?' !important':''));
+            } catch {}
+          }
+        }
+      }
+      for (const sheet of document.styleSheets) {
+        if (!sheet.disabled && (!sheet.media.length || matchMedia(sheet.media.mediaText).matches)) collect(sheet.cssRules);
+      }
+      if (el.style.color) matches.push('inline → '+el.style.color);
+      return matches.length>1 ? ' Multiple matching color rules in source order: '+matches.slice(-4).join(' | ').slice(0,340)+'. Resolve the cascade before changing colors.' : '';
+    }
     function repair(color,bg,minimum) {
       const from=color.slice(4,-1).split(',').map(Number);
       for (let i=1;i<=100;i++) {
@@ -126,7 +149,7 @@ import WebKit
       if (bg!==null && fg!==null) {
         const ratio=(Math.max(bg,fg)+.05)/(Math.min(bg,fg)+.05);
         const minimum=size>=24 || (size>=18.66 && +s.fontWeight>=700) ? 3 : 4.5;
-        if (ratio < minimum) issues.add(id+' low contrast '+ratio.toFixed(2)+':1, '+s.color+' on '+surface+'. Try color: '+repair(s.color,bg,minimum)+' on this element for '+minimum+':1.');
+        if (ratio < minimum) issues.add(id+' low contrast '+ratio.toFixed(2)+':1, '+s.color+' on '+surface+'. Try color: '+repair(s.color,bg,minimum)+' on this element for '+minimum+':1.'+colorRules(el));
       }
     }
     return [String(width),...issues];

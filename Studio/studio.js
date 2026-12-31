@@ -71,18 +71,34 @@ function showFailure(text, target = "notice") {
 const post = (action, data = {}) => window.webkit.messageHandlers.spice.postMessage({action, ...data});
 
 const selectedNotes = new Set();
-const noteLimit = 4;
+const capacities = {everyday: 32768, deep: 32768};
+const currentCapacity = () => capacities[byId("deep").checked ? "deep" : "everyday"];
+function refreshLimits() {
+  byId("prompt").maxLength = 14000 * (currentCapacity() / 16384);
+  updateSelection();
+}
+
+
+function selectionBytes(names) {
+  const parts = new Set();
+  for (const name of names) {
+    for (const part of state.graph.sections?.[name] ?? [name]) parts.add(part);
+  }
+  let total = 0;
+  for (const part of parts) total += state.graph.bytes?.[part] ?? 0;
+  return total;
+}
 
 function toggleNote(name) {
   if (state.busy) return;
   if (selectedNotes.has(name)) selectedNotes.delete(name);
-  else if (selectedNotes.size < noteLimit) {
+  else {
+    if (selectionBytes([...selectedNotes, name]) > currentCapacity()) {
+      byId("selection-count").textContent = `That would exceed ${currentCapacity()/1024} KiB. Select a smaller section or remove a note.`;
+      return;
+    }
     selectedNotes.add(name);
     selectionStart = performance.now();
-  }
-  else {
-    byId("selection-count").textContent = "Four notes selected. Remove one to add another.";
-    return;
   }
   updateSelection();
 }
@@ -91,8 +107,8 @@ function updateSelection() {
   updateActivePaths();
   const count = selectedNotes.size;
   byId("selection-count").textContent = count
-    ? `${count} of ${noteLimit} notes selected for your next message`
-    : "Select up to four notes for your next message.";
+    ? `${count} selected · ${(selectionBytes(selectedNotes) / 1024).toFixed(1)} of ${currentCapacity()/1024} KiB`
+    : `Select notes for your next message · ${currentCapacity()/1024} KiB combined`;
   byId("clear-notes").disabled = state.busy || !count;
   for (const button of byId("graph-links").children) {
     button.setAttribute("aria-pressed", String(selectedNotes.has(button.textContent)));
@@ -692,10 +708,10 @@ setInterval(() => {
 }, 2500);
 
 function updateControls() {
-  byId("attach").disabled = state.busy || byId("attachments").childElementCount >= 4;
+  byId("attach").disabled = state.busy;
   byId("attachments").querySelectorAll("button").forEach(button => { button.disabled = state.busy; });
   const deep = byId("deep").checked;
-  for (const id of ["deep","ngram","send","model","deep-model","workspace","new-chat","voice-preview"]) byId(id).disabled = state.busy;
+  for (const id of ["deep","ngram","everyday-context","deep-context","send","model","deep-model","workspace","new-chat","voice-preview"]) byId(id).disabled = state.busy;
   document.querySelectorAll(".lesson-button").forEach(button => { button.disabled = state.busy; });
   for (const review of reviews.values()) review.undo.disabled = state.busy || review.undo.dataset.finished === "true";
   const recording = state.phase === "listening";
@@ -915,13 +931,19 @@ window.spiceReceive = ({event, text, ...data}) => {
     byId("model").textContent = text;
     byId("deep-model").textContent = data.deepName;
     byId("ngram").value = data.ngram ?? "auto";
+    for (const mode of ["everyday", "deep"]) {
+      capacities[mode] = data[mode + "Tokens"] ?? 32768;
+      byId(mode + "-context").value = data[mode + "Context"] ?? "balanced";
+      byId(mode + "-capacity").textContent = capacities[mode] / 1024 + "K";
+    }
+    refreshLimits();
   }
   if (event === "loadingModel") {
     state.busy = true;
     state.phase = "working";
     byId("notice").textContent = "Loading " + text + "…";
   }
-  if (event === "selectMode") byId("deep").checked = data.deep;
+  if (event === "selectMode") { byId("deep").checked = data.deep; refreshLimits(); }
   if (event === "audio") {
     const player = byId("player");
     voiceLevels = speechEnvelope(text);
@@ -1035,6 +1057,10 @@ function researchOptions() {
 
 function submitPrompt(prompt) {
   if (!prompt || state.busy) return;
+  if (prompt.length > byId("prompt").maxLength || selectionBytes(selectedNotes) > currentCapacity()) {
+    showFailure("The prompt or selected notes exceed this context. Reduce the selection or increase context in Settings.");
+    return;
+  }
   clearComposerNotice();
   const source = researchOptions();
   if (!source) return;
@@ -1098,7 +1124,11 @@ byId("attach").onclick = () => post("attach");
 byId("workspace").onclick = () => post("workspace");
 byId("model").onclick = () => post("model");
 byId("deep-model").onclick = () => post("deepModel", {effort: byId("effort").value, research: byId("research").checked});
-byId("deep").onchange = updateControls;
+byId("deep").onchange = () => { refreshLimits(); updateControls(); };
+for (const mode of ["everyday", "deep"]) {
+  const select = byId(mode + "-context");
+  select.onchange = () => post("contextMode", {deep: mode === "deep", mode: select.value});
+}
 byId("research").onchange = () => {
   clearComposerNotice();
   updateControls();

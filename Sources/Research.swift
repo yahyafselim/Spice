@@ -64,8 +64,8 @@ enum Research {
         return reply
     }
 
-    static func excerpts(from pages: [Page], for question: String) -> [Page] {
-        pages.map { Page(url: $0.url, title: $0.title, text: passageText($0.text, question: question, limit: 4000)) }
+    static func excerpts(from pages: [Page], for question: String, window: ContextWindow = .balanced) -> [Page] {
+        pages.map { Page(url: $0.url, title: $0.title, text: passageText($0.text, question: question, limit: window.pageCharacters)) }
     }
 
     static func passageText(_ text: String, question: String, limit: Int) -> String {
@@ -122,16 +122,17 @@ enum Research {
 
     @MainActor
     static func summarize(_ question: String, attachments: String = "", pages: [Page], using model: LocalModel,
-                          weights: URL, deep: Bool, effort: MuseEffort = .medium, preview: Bool, reasoning: (String) -> Void, delta: (String) -> Void = { _ in },
+                          weights: URL, deep: Bool, window requested: ContextWindow? = nil, effort: MuseEffort = .medium, preview: Bool, reasoning: (String) -> Void, delta: (String) -> Void = { _ in },
                           timing: (String) -> Void = { _ in },
                           accessed: ([String]) -> Void = { _ in },
                           contextUsage: (Int, Int?, [String], [String]) -> Void = { _, _, _, _ in }) async throws -> String
     {
+        let window = (requested ?? ContextMode.window(deep: deep)).capped(deep: deep)
         let selected = weights
         let ngram = NgramMode.current().enabled(for: effort, deep: deep)
-        let switching = !model.canReuse(selected, ngram: ngram)
+        let switching = !model.canReuse(selected, ngram: ngram, window: window)
         let loading = Date()
-        try await model.start(selected, deep: deep, ngram: ngram)
+        try await model.start(selected, deep: deep, ngram: ngram, window: window)
         if switching { timing(String(format: "Backend ready · %.2f s", Date().timeIntervalSince(loading))) }
         let material = pages.enumerated().map { index, page in
             "[\(index + 1)] \(page.title)\n\(page.text)"
@@ -145,9 +146,15 @@ enum Research {
                 """ + guidance + NativeSkill.instructions(for: skills)],
             ["role": "user", "content": question + attachments + "\n\nSource excerpts:\n" + material]
         ]
-        contextUsage(ConversationContext.estimatedUnits(history), deep ? 16_384 : nil, [], skills.map(\.name))
-        let result = try await model.streamCompletion(history, tools: [], deep: deep, effort: effort, reasoning: reasoning,
-                                           thinkingBudget: EverydayInference.budget(question, preview: preview, effort: effort, research: true),
+        let thinking = EverydayInference.budget(question, preview: preview, effort: effort, research: true)
+        let measured = deep ? await model.inputTokens(history, tools: [], effort: effort)
+                            : await model.mlxTokens(history, tools: [], thinking: thinking > 0)?.count
+        let tokens = measured ?? ConversationContext.estimatedUnits(history)
+        contextUsage(tokens, window.tokens, [], skills.map(\.name))
+        let output = min(deep && effort != .direct ? 8192 : 4096, window.tokens - tokens - 128)
+        guard output >= 256 else { throw SpiceError("Research context is full. Reduce attachments or select a larger context.") }
+        let result = try await model.streamCompletion(history, tools: [], deep: deep, outputLimit: output, effort: effort, reasoning: reasoning,
+                                           thinkingBudget: thinking,
                                            delta: delta, timing: timing)
         guard !result.truncated, let answer = result.message["content"] as? String, !answer.isEmpty else {
             throw SpiceError("The model did not finish its research answer.")

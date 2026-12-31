@@ -1,6 +1,7 @@
 import Foundation
 
 struct ConversationContext {
+    var byteLimit = ContextWindow.balanced.summaryBytes
     private(set) var entries: [String] = []
 
     mutating func archive(_ messages: [[String: Any]]) {
@@ -18,7 +19,7 @@ struct ConversationContext {
             default: break
             }
         }
-        while entries.joined(separator: "\n").utf8.count > 4_000, !entries.isEmpty {
+        while entries.joined(separator: "\n").utf8.count > byteLimit, !entries.isEmpty {
             // Drop prior assistant prose before dropping any user instructions.
             let discard = entries.firstIndex { $0.hasPrefix("Earlier assistant report:") } ?? 0
             entries.remove(at: discard)

@@ -70,8 +70,8 @@ struct LocalDocument {
         return (result["text"] as? String ?? "", result["clipped"] as? Bool ?? false)
     }
 
-    static func excerpts(_ documents: [LocalDocument], question: String) -> [[String: String]] {
-        let budget = 8000 / max(1, documents.count)
+    static func excerpts(_ documents: [LocalDocument], question: String, window: ContextWindow = .balanced) -> [[String: String]] {
+        let budget = window.documentCharacters / max(1, documents.count)
         return documents.map { document in
             let excerpt = Research.passageText(document.text, question: question, limit: budget)
             let partial = document.clipped || excerpt != document.text

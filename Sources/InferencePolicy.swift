@@ -29,7 +29,7 @@ struct InferencePolicy {
         }
         let memory = matches("remember|recall|prescience|preferences?|memory|vault|notes?|forget|lessons?")
         let workspace = matches("workspace|files?|folders?|code|script|test|run|fix|edit|implement|debug|build|python|py|swift|js|html|css|project|repository|repo")
-            || skills.contains { ["coding", "debugging", "ui-design", "ui-audit", "design-engineering", "accessibility", "motion-design", "design-references"].contains($0) }
+            || skills.contains { ["coding", "debugging", "ui-design", "liquid-glass", "ui-audit", "design-engineering", "accessibility", "motion-design", "design-references"].contains($0) }
         let text = matches("rewrite|summarize|translate|rephrase|summarise")
             || skills.contains("document-analysis") || skills.contains("writing")
         let project = matches("create|build|project|milestone|scaffold|implement")
@@ -64,7 +64,7 @@ struct FileReads {
 
     mutating func read(path: String, output: String, index: Int, history: [[String: Any]], full: Bool) {
         let bytes = Data(output.utf8)
-        guard !output.contains("[More file content."), output.count <= 4000 else {
+        guard !output.contains("[More file content.") else {
             anchors[path] = nil
             expected[path] = nil
             return
@@ -98,5 +98,39 @@ struct FileReads {
         guard end - start <= 40 else { return nil }
         let lines = (max(0, start-2)..<min(b.count, end+2)).map { "\($0+1) | \(b[$0])" }
         return "Since last full read at line \(start+1): removed \(a.count-tail-start) lines, inserted \(end-start). Current numbered excerpt:\n" + lines.joined(separator: "\n")
+    }
+}
+
+/// One budget spans all automatic extensions, including parallel tool batches.
+struct TurnBudget {
+    static let block = 12
+    static let rounds = block * 4
+    static let calls = 96
+    private var attempts = 0
+    private var failures = 0
+    private var recent: [Int] = []
+    private(set) var pause: String?
+
+    mutating func record(key: String, result: String, failed: Bool) {
+        attempts += 1
+        failures = failed ? failures + 1 : 0
+        if failures >= 4 {
+            pause = "four consecutive tool failures"
+            return
+        }
+        var hash = Hasher()
+        hash.combine(key)
+        hash.combine(result)
+        recent.append(hash.finalize())
+        if recent.count > 18 { recent.removeFirst() }
+        for size in 1...6 where recent.count >= size * 3 {
+            let last = recent.suffix(size)
+            if last.elementsEqual(recent.dropLast(size).suffix(size)),
+               last.elementsEqual(recent.dropLast(size * 2).suffix(size)) {
+                pause = "the same sequence of tool requests and results repeated three times"
+                return
+            }
+        }
+        if attempts >= Self.calls { pause = "the limit of \(Self.calls) tool requests" }
     }
 }

@@ -9,6 +9,7 @@ struct SpiceError: LocalizedError {
 struct Workspace: Sendable {
     let root: URL
     private let limit = 32_768
+    var pageCharacters = 4000
 
     init(_ url: URL) {
         if let resolved = realpath(url.path, nil) {
@@ -184,7 +185,7 @@ struct Workspace: Sendable {
             guard let offset = Int(args["offset"] ?? "0"), (0...contents.count).contains(offset) else {
                 throw SpiceError("Use a valid character offset.")
             }
-            let page = contents.dropFirst(offset).prefix(4_000)
+            let page = contents.dropFirst(offset).prefix(pageCharacters)
             let next = offset + page.count
             let continuation = next < contents.count ? "\n[More file content. Read with offset \(next).]" : ""
             return (String(page) + continuation, true)
